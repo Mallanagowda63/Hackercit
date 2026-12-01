@@ -13,6 +13,7 @@ const clearsLiveTests = (req, res, next) => {
 
 router.get('/', requireAuth, requireRole('ADMIN'), controller.list);
 router.get('/active', requireAuth, controller.active);
+router.get('/code/:code', requireAuth, controller.findByCode);
 router.get('/:id/info', requireAuth, controller.info);
 router.post('/', requireAuth, requireRole('ADMIN'), clearsLiveTests, controller.create);
 router.post('/:id/start', requireAuth, requireRole('ADMIN'), clearsLiveTests, controller.start);

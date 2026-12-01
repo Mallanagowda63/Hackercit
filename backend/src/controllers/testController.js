@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const prisma = require('../prismaClient');
 const { normalizeDifficulty, serializeProblem, toClientDifficulty } = require('../lib/problemHelpers');
 const { buildAssignmentReport } = require('../lib/testReportService');
@@ -11,10 +12,43 @@ function inCurrentRun(record, assignment, field = 'startedAt') {
   return new Date(record[field]).getTime() >= new Date(assignment.startsAt).getTime();
 }
 
-function serializeAssignment(assignment, problems = [], attempt = null) {
+// Each test has a short code students can type on the /code page to open it.
+// No 0/O or 1/I, so codes read out loud or copied by hand are not mistyped.
+const ACCESS_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ACCESS_CODE_LENGTH = 6;
+
+function normalizeAccessCode(value) {
+  return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+async function generateUniqueAccessCode() {
+  for (let tries = 0; tries < 20; tries += 1) {
+    let code = '';
+    for (let i = 0; i < ACCESS_CODE_LENGTH; i += 1) {
+      code += ACCESS_CODE_ALPHABET[crypto.randomInt(ACCESS_CODE_ALPHABET.length)];
+    }
+    const taken = await prisma.testAssignment.findFirst({ where: { accessCode: code }, select: { id: true } });
+    if (!taken) return code;
+  }
+  throw new Error('could not generate a unique test code');
+}
+
+// Tests made before codes existed get one the first time an admin lists them.
+async function ensureAccessCodes(assignments) {
+  for (const assignment of assignments) {
+    if (assignment.accessCode) continue;
+    const accessCode = await generateUniqueAccessCode();
+    await prisma.testAssignment.update({ where: { id: assignment.id }, data: { accessCode } });
+    assignment.accessCode = accessCode;
+  }
+  return assignments;
+}
+
+function serializeAssignment(assignment, problems = [], attempt = null, { includeCode = true } = {}) {
   return {
     id: assignment.id,
     title: assignment.title,
+    accessCode: includeCode ? (assignment.accessCode || null) : undefined,
     difficulty: assignment.difficulty ? toClientDifficulty(assignment.difficulty) : null,
     dbDifficulty: assignment.difficulty || null,
     durationMinutes: assignment.durationMinutes,
@@ -179,6 +213,8 @@ async function loadAssignmentsWithProblems(where = {}, options = {}) {
     where,
     orderBy: [{ createdAt: 'desc' }],
   });
+  // Only staff see codes; they are filled in for older tests here.
+  if (!options.isCandidate) await ensureAccessCodes(assignments);
 
   const uniqueProblemIds = [...new Set(assignments.flatMap((assignment) => assignment.problemIds || []))];
   const problems = uniqueProblemIds.length
@@ -209,7 +245,12 @@ async function loadAssignmentsWithProblems(where = {}, options = {}) {
       .filter(Boolean)
       .map((problem) => serializeProblem(problem, { includeContent: true, isCandidate: Boolean(options.isCandidate) }));
 
-    return serializeAssignment(assignment, orderedProblems, attemptByAssignmentId.get(assignment.id) || null);
+    return serializeAssignment(
+      assignment,
+      orderedProblems,
+      attemptByAssignmentId.get(assignment.id) || null,
+      { includeCode: !options.isCandidate },
+    );
   });
 }
 
@@ -271,6 +312,7 @@ exports.active = async (req, res) => {
       assignment,
       problemsByAssignment.get(assignment.id) || [],
       attemptByAssignmentId.get(assignment.id) || null,
+      { includeCode: !isCandidate },
     ));
     return res.json({
       assignment: assignments[0] || null,
@@ -316,6 +358,7 @@ exports.create = async (req, res) => {
         difficulty,
         durationMinutes,
         problemIds,
+        accessCode: await generateUniqueAccessCode(),
         ...(collegeId ? { collegeId } : {}),
         createdById: req.user.id,
       },
@@ -464,8 +507,25 @@ exports.unschedule = async (req, res) => {
   }
 };
 
-// GET /api/tests/:id/info — what a shared test link should do for this student
+// What a shared test link or code should do for this student
 // (no questions included, so it is safe for scheduled tests too).
+async function buildTestInfo(assignment, userId) {
+  const latest = await getAttemptOrNull(assignment.id, userId);
+  const attempt = inCurrentRun(latest, assignment) ? latest : null;
+  return {
+    id: assignment.id,
+    title: assignment.title,
+    status: assignment.status,
+    startsAt: assignment.startsAt,
+    endsAt: assignment.endsAt,
+    durationMinutes: assignment.durationMinutes,
+    questionCount: Array.isArray(assignment.problemIds) ? assignment.problemIds.length : 0,
+    attemptStatus: attempt?.status || null,
+    attemptUsed: Boolean(attempt && attempt.status !== 'IN_PROGRESS'),
+  };
+}
+
+// GET /api/tests/:id/info
 exports.info = async (req, res) => {
   try {
     await refreshAssignmentStatuses();
@@ -473,22 +533,51 @@ exports.info = async (req, res) => {
     const assignment = await prisma.testAssignment.findUnique({ where: { id: req.params.id } });
     if (!assignment || !canAccessCollege(req.user, assignment.collegeId)) return res.status(404).json({ error: 'test not found' });
 
-    const latest = await getAttemptOrNull(assignment.id, req.user.id);
-    const attempt = inCurrentRun(latest, assignment) ? latest : null;
+    return res.json({ test: await buildTestInfo(assignment, req.user.id) });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: 'server error' });
+  }
+};
 
-    return res.json({
-      test: {
-        id: assignment.id,
-        title: assignment.title,
-        status: assignment.status,
-        startsAt: assignment.startsAt,
-        endsAt: assignment.endsAt,
-        durationMinutes: assignment.durationMinutes,
-        questionCount: Array.isArray(assignment.problemIds) ? assignment.problemIds.length : 0,
-        attemptStatus: attempt?.status || null,
-        attemptUsed: Boolean(attempt && attempt.status !== 'IN_PROGRESS'),
-      },
-    });
+// Wrong codes are limited per user so codes cannot be guessed by trying many in a row.
+const CODE_TRY_WINDOW_MS = 10 * 60 * 1000;
+const CODE_TRY_LIMIT = 15;
+const codeTries = new Map();
+
+function tooManyCodeTries(userId) {
+  const now = Date.now();
+  const recent = (codeTries.get(userId) || []).filter((at) => now - at < CODE_TRY_WINDOW_MS);
+  codeTries.set(userId, recent);
+  return recent.length >= CODE_TRY_LIMIT;
+}
+
+function recordWrongCode(userId) {
+  codeTries.set(userId, [...(codeTries.get(userId) || []), Date.now()]);
+}
+
+// GET /api/tests/code/:code — finds the test a student typed the code of.
+exports.findByCode = async (req, res) => {
+  try {
+    const userId = String(req.user.id);
+    if (tooManyCodeTries(userId)) {
+      return res.status(429).json({ error: 'Too many wrong codes. Please wait a few minutes and try again.' });
+    }
+
+    const code = normalizeAccessCode(req.params.code);
+    if (code.length !== ACCESS_CODE_LENGTH) {
+      recordWrongCode(userId);
+      return res.status(404).json({ error: 'No test has this code. Check it and try again.' });
+    }
+
+    await refreshAssignmentStatuses();
+    const assignment = await prisma.testAssignment.findFirst({ where: { accessCode: code } });
+    if (!assignment || !canAccessCollege(req.user, assignment.collegeId)) {
+      recordWrongCode(userId);
+      return res.status(404).json({ error: 'No test has this code. Check it and try again.' });
+    }
+
+    return res.json({ test: await buildTestInfo(assignment, req.user.id) });
   } catch (err) {
     console.error(err);
     return res.status(500).json({ error: 'server error' });

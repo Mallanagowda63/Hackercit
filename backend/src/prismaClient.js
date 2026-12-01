@@ -401,6 +401,7 @@ async function initializeDatabase(db) {
     createIndexSafely(db.collection('Submission'), { userId: 1, problemId: 1 }),
     createIndexSafely(db.collection('AssessmentSubmission'), { assignmentId: 1, userId: 1 }),
     createIndexSafely(db.collection('TestAttempt'), { assignmentId: 1, userId: 1 }),
+    createIndexSafely(db.collection('TestAssignment'), { accessCode: 1 }, { unique: true, sparse: true }),
     createIndexSafely(db.collection('Notification'), { userId: 1 }),
     createIndexSafely(db.collection('Submission'), { status: 1 }),
     createIndexSafely(db.collection('Submission'), { problemId: 1 }),

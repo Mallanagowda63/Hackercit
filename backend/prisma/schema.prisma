@@ -118,6 +118,7 @@ model TestAssignment {
   durationMinutes Int
   status          AssignmentStatus @default(DRAFT)
   problemIds      String[]         @default([]) @db.ObjectId
+  accessCode      String?          @unique
   createdById     String           @db.ObjectId
   startsAt        DateTime?
   endsAt          DateTime?

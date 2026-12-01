@@ -30,6 +30,10 @@ const MAX_CONTEST_WARNINGS = 4;
 const PROBLEM_ACTION_BAR_HEIGHT = 66;
 // Shared test links look like /test/<testId>; opening one takes a student straight into that test.
 const TEST_LINK_ID = (window.location.pathname.match(/^\/test\/([0-9a-f]{24})\/?$/i) || [])[1] || null;
+// The "Enter test code" page: /code, or /code/<CODE> from a shared code link (fills the code in).
+const TEST_CODE_PAGE_MATCH = window.location.pathname.match(/^\/code(?:\/([A-Za-z0-9-]{1,12}))?\/?$/i);
+const IS_TEST_CODE_PAGE = Boolean(TEST_CODE_PAGE_MATCH);
+const TEST_CODE_FROM_URL = String(TEST_CODE_PAGE_MATCH?.[1] || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 // The test a student may see: the one from the link they opened last. It is remembered, so
 // going back to the home page (which leaves the /test/<id> address) keeps the same test.
 const STUDENT_TEST_LINK_STORAGE_KEY = "codearena.testLink";
@@ -543,6 +547,7 @@ function mapAssignmentRecord(assignment) {
     duration: Number(assignment.durationMinutes || 60),
     durationMinutes: Number(assignment.durationMinutes || 60),
     status: assignment.status || "DRAFT",
+    accessCode: assignment.accessCode || null,
     startsAt: assignment.startsAt || null,
     endsAt: assignment.endsAt || null,
     createdAt: assignment.createdAt || null,
@@ -2928,6 +2933,11 @@ function CodingPlatform() {
   const [linkTestInfo, setLinkTestInfo] = useState(null);
   const [linkTestError, setLinkTestError] = useState("");
   const [linkAutoStarted, setLinkAutoStarted] = useState(false);
+  const [codePageOpen, setCodePageOpen]       = useState(IS_TEST_CODE_PAGE);
+  const [codeEntry, setCodeEntry]             = useState(TEST_CODE_FROM_URL.slice(0, 6));
+  const [codeEntryError, setCodeEntryError]   = useState("");
+  const [codeEntryBusy, setCodeEntryBusy]     = useState(false);
+  const [codeAutoTried, setCodeAutoTried]     = useState(false);
   const [portalRefreshTick, setPortalRefreshTick] = useState(0);
   const [adminStoppingTest, setAdminStoppingTest] = useState(false);
   const [adminCurrentTest, setAdminCurrentTest] = useState(defaultAdminTest);
@@ -3621,7 +3631,7 @@ function CodingPlatform() {
           setAuthMode("login");
           setAuthRole("admin");
           setAuthModalOpen(true);
-        } else if (TEST_LINK_ID) {
+        } else if (TEST_LINK_ID || IS_TEST_CODE_PAGE) {
           setAuthMode("login");
           setAuthRole("student");
           setAuthModalOpen(true);
@@ -4413,6 +4423,78 @@ function CodingPlatform() {
     try {
       window.history.replaceState(null, "", "/");
     } catch {}
+  };
+
+  // The code page is a screen of its own: once a student signs in on /code, they stay on it
+  // until they enter a code or leave it.
+  useEffect(() => {
+    if (!codePageOpen || !authToken || !currentUser.id || currentUser.role === "admin") return;
+    if (view !== "testCode") setView("testCode");
+  }, [codePageOpen, authToken, currentUser.id, currentUser.role, view]);
+
+  const leaveCodePage = () => {
+    setCodePageOpen(false);
+    setCodeEntryError("");
+    try {
+      window.history.replaceState(null, "", "/");
+    } catch {}
+  };
+
+  const submitTestCode = async (rawCode = codeEntry) => {
+    const code = String(rawCode || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (code.length !== 6) {
+      setCodeEntryError("Test codes have 6 letters and numbers.");
+      return;
+    }
+    setCodeEntryBusy(true);
+    setCodeEntryError("");
+    try {
+      const data = await performApiRequest(`/api/tests/code/${encodeURIComponent(code)}`);
+      const test = data.test;
+      if (!test?.id) throw new Error("No test has this code. Check it and try again.");
+      if (test.attemptUsed) {
+        setCodeEntryError(`You have already taken "${test.title}".`);
+        return;
+      }
+      if (test.status === "ENDED") {
+        setCodeEntryError(`"${test.title}" has ended.`);
+        return;
+      }
+      // Hand over to the test link flow: it waits for scheduled tests and starts live ones.
+      try { window.localStorage?.setItem(STUDENT_TEST_LINK_STORAGE_KEY, test.id); } catch {}
+      window.location.assign(`/test/${test.id}`);
+    } catch (error) {
+      setCodeEntryError(error.message || "Could not check this code. Please try again.");
+    } finally {
+      setCodeEntryBusy(false);
+    }
+  };
+
+  // A code link (/code/<CODE>) checks its code once the student is signed in.
+  useEffect(() => {
+    if (codeAutoTried || view !== "testCode" || TEST_CODE_FROM_URL.length !== 6) return;
+    setCodeAutoTried(true);
+    submitTestCode(TEST_CODE_FROM_URL);
+  }, [view, codeAutoTried]);
+
+  const copyText = async (text, message) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setPortalMessage(message);
+    } catch {
+      window.prompt("Copy this and share it with students:", text);
+    }
+  };
+
+  const copyTestCode = (test) => {
+    if (!test?.accessCode) return;
+    copyText(test.accessCode, `Test code copied: ${test.accessCode}  (students enter it at ${window.location.origin}/code)`);
+  };
+
+  const copyTestCodeLink = (test) => {
+    if (!test?.accessCode) return;
+    const url = `${window.location.origin}/code/${test.accessCode}`;
+    copyText(url, `Code link copied: ${url}  (opens the code page with the code for "${test.title || "the test"}" filled in)`);
   };
 
   const shareTestLink = async (test) => {
@@ -12735,6 +12817,42 @@ function CodingPlatform() {
                       </button>
                     </div>
 
+                    {adminCurrentTest.id && adminCurrentTest.accessCode && (
+                      <div style={{ marginTop:16, padding:"14px 16px", border:`1px solid ${ADMIN_THEME.border}`, borderRadius:10, display:"flex", gap:12, flexWrap:"wrap", alignItems:"center", justifyContent:"space-between" }}>
+                        <div style={{ minWidth:0 }}>
+                          <div style={{ color:ADMIN_THEME.textSecondary, fontSize:12, marginBottom:4 }}>Test code</div>
+                          <div style={{ color:ADMIN_THEME.text, fontSize:24, fontWeight:700, letterSpacing:"0.2em", fontFamily:"'JetBrains Mono', monospace" }}>{adminCurrentTest.accessCode}</div>
+                          <div style={{ color:ADMIN_THEME.textSecondary, fontSize:12, marginTop:4 }}>
+                            Students enter it at {window.location.host}/code
+                          </div>
+                        </div>
+                        <div style={{ display:"flex", gap:8, flexWrap:"wrap" }}>
+                          <button
+                            onClick={() => copyTestCode(adminCurrentTest)}
+                            disabled={adminCurrentTest.status === "ENDED"}
+                            style={{ ...S.adminButton("default"), opacity: adminCurrentTest.status === "ENDED" ? 0.55 : 1, cursor: adminCurrentTest.status === "ENDED" ? "not-allowed" : "pointer" }}
+                          >
+                            Copy code
+                          </button>
+                          <button
+                            onClick={() => copyTestCodeLink(adminCurrentTest)}
+                            disabled={adminCurrentTest.status === "ENDED"}
+                            title="A link to the code page with this test's code already filled in"
+                            style={{ ...S.adminButton("default"), opacity: adminCurrentTest.status === "ENDED" ? 0.55 : 1, cursor: adminCurrentTest.status === "ENDED" ? "not-allowed" : "pointer" }}
+                          >
+                            Copy code link
+                          </button>
+                          <button
+                            onClick={() => window.open("/code", "_blank", "noopener")}
+                            title="Open the page where students type the code, in a new window"
+                            style={S.adminButton("default")}
+                          >
+                            Open code page ↗
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     {adminCurrentTest.id && adminCurrentTest.status !== "LIVE" && adminCurrentTest.status !== "ENDED" && (
                       <div style={{ marginTop:18, paddingTop:16, borderTop:`1px solid ${ADMIN_THEME.divider}` }}>
                         {adminCurrentTest.status === "SCHEDULED" ? (
@@ -14011,6 +14129,52 @@ function CodingPlatform() {
       </div>
     </div>
   );
+
+  if (view === "testCode") {
+    const codeReady = codeEntry.length === 6 && !codeEntryBusy;
+    return (
+      <div style={{ ...S.app, minHeight:"100vh" }}>
+        <nav style={S.nav}>
+          <DevOrbitLogo onClick={() => { leaveCodePage(); setView("list"); }} />
+        </nav>
+        <div style={{ minHeight:"calc(100vh - 80px)", display:"flex", alignItems:"center", justifyContent:"center", padding:"32px 16px", boxSizing:"border-box" }}>
+          <form
+            onSubmit={(e) => { e.preventDefault(); if (codeReady) submitTestCode(); }}
+            style={{ width:"min(460px, 100%)", background:"linear-gradient(180deg,#141422,#0d0d15)", border:"1px solid #2b2b45", borderRadius:24, padding:"32px 26px", textAlign:"center", boxSizing:"border-box" }}
+          >
+            <div style={{ fontSize:48 }}>🔑</div>
+            <h1 style={{ color:"#f5f6ff", fontSize:26, margin:"14px 0 8px" }}>Enter your test code</h1>
+            <p style={{ color:"#a9aed0", fontSize:14, lineHeight:1.7, margin:"0 0 22px" }}>
+              Type the 6-character code your instructor gave you. The test opens as soon as the code is checked.
+            </p>
+            <input
+              value={codeEntry}
+              onChange={(e) => { setCodeEntry(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6)); if (codeEntryError) setCodeEntryError(""); }}
+              placeholder="ABC123"
+              autoFocus
+              autoComplete="off"
+              spellCheck={false}
+              aria-label="Test code"
+              style={{ ...S.input, width:"100%", boxSizing:"border-box", textAlign:"center", fontSize:28, letterSpacing:"0.35em", fontFamily:"'JetBrains Mono', monospace", padding:"14px 12px" }}
+            />
+            {codeEntryError && (
+              <div role="alert" style={{ color:"#ff8a8a", fontSize:13, marginTop:12 }}>{codeEntryError}</div>
+            )}
+            <button
+              type="submit"
+              disabled={!codeReady}
+              style={{ ...S.btn("submit"), width:"100%", marginTop:18, opacity: codeReady ? 1 : 0.55, cursor: codeReady ? "pointer" : "not-allowed" }}
+            >
+              {codeEntryBusy ? "Checking..." : "Start test"}
+            </button>
+            <button type="button" onClick={() => { leaveCodePage(); setView("list"); }} style={{ ...S.btn("default"), width:"100%", marginTop:10 }}>
+              Back to dashboard
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   if (view === "testLink") {
     const info = linkTestInfo;
