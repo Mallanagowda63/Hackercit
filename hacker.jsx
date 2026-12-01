@@ -2938,6 +2938,7 @@ function CodingPlatform() {
   const [codeEntryError, setCodeEntryError]   = useState("");
   const [codeEntryBusy, setCodeEntryBusy]     = useState(false);
   const [codeAutoTried, setCodeAutoTried]     = useState(false);
+  const [, setLinkClock]                      = useState(0);
   const [portalRefreshTick, setPortalRefreshTick] = useState(0);
   const [adminStoppingTest, setAdminStoppingTest] = useState(false);
   const [adminCurrentTest, setAdminCurrentTest] = useState(defaultAdminTest);
@@ -4370,6 +4371,13 @@ function CodingPlatform() {
       clearInterval(interval);
     };
   }, [linkTestId, authToken, currentUser.id, currentUser.role, contestEntered]);
+
+  // The waiting screen's countdown to a scheduled test ticks every second.
+  useEffect(() => {
+    if (view !== "testLink" || linkTestInfo?.status !== "SCHEDULED") return undefined;
+    const timer = setInterval(() => setLinkClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [view, linkTestInfo?.status]);
 
   // Once the linked live test is loaded on the contest page, start it automatically.
   useEffect(() => {
@@ -14130,150 +14138,200 @@ function CodingPlatform() {
     </div>
   );
 
+  // The code page and the test waiting screen share one plain layout, matching the minimal student pages.
+  const renderJoinShell = (onLeave, children) => (
+    <div style={{ minHeight:"100vh", background:"#131313", color:"#e0e0e0", display:"flex", flexDirection:"column", fontFamily:"'IBM Plex Sans','Outfit',system-ui,sans-serif" }}>
+      <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+      <style>{`
+        .dv-code-boxes:focus-within .dv-code-box.is-next { border-color:#ececec; box-shadow:0 0 0 3px rgba(236,236,236,0.08); }
+        .dv-code-boxes:focus-within .dv-code-box.is-next::after { content:""; width:2px; height:26px; background:#ececec; animation:dvCaret 1s steps(1) infinite; }
+        @keyframes dvCaret { 50% { opacity:0; } }
+        @keyframes dvPulse { 0% { box-shadow:0 0 0 0 currentColor; } 70% { box-shadow:0 0 0 7px transparent; } 100% { box-shadow:0 0 0 0 transparent; } }
+        .dv-join-primary:not(:disabled):hover { background:#ffffff !important; }
+        .dv-join-secondary:hover { border-color:#3a3a3a !important; color:#ececec !important; }
+        .dv-join-link:hover { color:#ececec !important; }
+        @media (prefers-reduced-motion: reduce) { .dv-code-box::after, .dv-join-dot { animation:none !important; } }
+      `}</style>
+      <nav style={{ borderBottom:"1px solid #222" }}>
+        <div style={{ padding:`0 ${isPhone ? 14 : 24}px`, display:"flex", alignItems:"center", justifyContent:"space-between", gap:16 }}>
+          <button onClick={onLeave} style={{ background:"none", border:"none", padding:"15px 0", cursor:"pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:16, fontWeight:700 }}>ScholarLogic</button>
+          <button onClick={onLeave} className="dv-join-link" style={{ background:"none", border:"none", cursor:"pointer", color:"#8e8e8e", fontFamily:"inherit", fontSize:14 }}>← Dashboard</button>
+        </div>
+      </nav>
+      <main style={{ flex:1, display:"flex", alignItems:"center", justifyContent:"center", padding:isPhone ? "28px 14px 40px" : "48px 24px 64px", boxSizing:"border-box" }}>
+        <div style={{ width:"min(480px, 100%)" }}>{children}</div>
+      </main>
+    </div>
+  );
+
+  const joinCard = { background:"#181818", border:"1px solid #262626", borderRadius:16, padding:isPhone ? "26px 18px" : "34px 32px", boxSizing:"border-box", boxShadow:"0 1px 0 rgba(255,255,255,0.03) inset, 0 20px 50px rgba(0,0,0,0.35)" };
+  const joinEyebrow = { fontFamily:"'IBM Plex Mono',monospace", fontSize:11.5, letterSpacing:"0.14em", textTransform:"uppercase", color:"#8e8e8e" };
+  const joinPrimaryButton = (enabled) => ({
+    width:"100%", padding:"13px 18px", borderRadius:10, border:"none",
+    background: enabled ? "#ececec" : "#262626", color: enabled ? "#131313" : "#6e6e6e",
+    fontFamily:"inherit", fontSize:15, fontWeight:600, cursor: enabled ? "pointer" : "not-allowed", transition:"background 0.15s",
+  });
+  const joinSecondaryButton = { width:"100%", padding:"12px 18px", borderRadius:10, border:"1px solid #2a2a2a", background:"transparent", color:"#a3a3a3", fontFamily:"inherit", fontSize:14.5, fontWeight:500, cursor:"pointer", transition:"border-color 0.15s, color 0.15s" };
+  const joinRules = [
+    ["Camera", "Allow camera access. The test cannot start without it."],
+    ["Full screen", "The test opens in full screen. Stay in it until you submit."],
+    ["Stay on the tab", `Switching tabs or leaving full screen counts as a warning. Warning ${MAX_CONTEST_WARNINGS} ends the test.`],
+  ];
+  const renderJoinRules = () => (
+    <div style={{ marginTop:18, border:"1px solid #222", borderRadius:14, padding:"16px 18px" }}>
+      <div style={{ ...joinEyebrow, marginBottom:12 }}>Before you start</div>
+      <div style={{ display:"grid", gap:11 }}>
+        {joinRules.map(([title, text], index) => (
+          <div key={title} style={{ display:"flex", gap:12, alignItems:"flex-start", textAlign:"left" }}>
+            <span style={{ flexShrink:0, width:22, height:22, borderRadius:6, background:"#222", color:"#c9c9c9", fontFamily:"'IBM Plex Mono',monospace", fontSize:12, display:"flex", alignItems:"center", justifyContent:"center" }}>{index + 1}</span>
+            <div style={{ fontSize:13.5, lineHeight:1.55, color:"#8e8e8e" }}>
+              <span style={{ color:"#d6d6d6", fontWeight:500 }}>{title}.</span> {text}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+
   if (view === "testCode") {
     const codeReady = codeEntry.length === 6 && !codeEntryBusy;
-    const leaveToDashboard = () => { leaveCodePage(); setView("list"); };
-    const boxSize = isPhone ? 44 : 54;
-    return (
-      <div style={{ minHeight:"100vh", background:"#131313", color:"#e0e0e0", display:"flex", flexDirection:"column", fontFamily:"'IBM Plex Sans','Outfit',system-ui,sans-serif" }}>
-        <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-        <style>{`
-          .dv-code-boxes:focus-within .dv-code-box.is-next { border-color:#ececec; box-shadow:0 0 0 3px rgba(236,236,236,0.08); }
-          .dv-code-boxes:focus-within .dv-code-box.is-next::after { content:""; width:2px; height:26px; background:#ececec; animation:dvCaret 1s steps(1) infinite; }
-          @keyframes dvCaret { 50% { opacity:0; } }
-          .dv-code-submit:not(:disabled):hover { background:#ffffff !important; }
-          .dv-code-back:hover { color:#ececec !important; }
-          @media (prefers-reduced-motion: reduce) { .dv-code-box::after { animation:none !important; } }
-        `}</style>
+    const boxSize = isPhone ? 42 : 52;
+    return renderJoinShell(() => { leaveCodePage(); setView("list"); }, (
+      <>
+        <form onSubmit={(e) => { e.preventDefault(); if (codeReady) submitTestCode(); }} style={{ ...joinCard, textAlign:"center" }}>
+          <div style={{ ...joinEyebrow, marginBottom:12 }}>Join a test</div>
+          <h1 style={{ color:"#f2f2f2", fontSize:isPhone ? 25 : 28, fontWeight:600, margin:"0 0 10px", letterSpacing:"-0.01em" }}>Enter your test code</h1>
+          <p style={{ color:"#a3a3a3", fontSize:14.5, lineHeight:1.6, margin:"0 auto 28px", maxWidth:340 }}>
+            Your instructor shared a 6-character code. The test opens as soon as it's checked.
+          </p>
 
-        <nav style={{ borderBottom:"1px solid #222", background:"#131313" }}>
-          <div style={{ padding:`0 ${isPhone ? 12 : 20}px`, display:"flex", alignItems:"center", justifyContent:"space-between", gap:16 }}>
-            <button onClick={leaveToDashboard} style={{ background:"none", border:"none", padding:"14px 0", cursor:"pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:16, fontWeight:700 }}>ScholarLogic</button>
-            <button onClick={leaveToDashboard} className="dv-code-back" style={{ background:"none", border:"none", cursor:"pointer", color:"#8e8e8e", fontFamily:"inherit", fontSize:14 }}>← Dashboard</button>
+          <label className="dv-code-boxes" style={{ position:"relative", display:"flex", justifyContent:"center", gap:isPhone ? 6 : 9, cursor:"text" }}>
+            {Array.from({ length: 6 }, (_, index) => {
+              const char = codeEntry[index] || "";
+              const isNext = index === codeEntry.length && codeEntry.length < 6;
+              return (
+                <span
+                  key={index}
+                  aria-hidden="true"
+                  className={`dv-code-box${isNext ? " is-next" : ""}`}
+                  style={{
+                    width:boxSize, height:boxSize + 10, borderRadius:10, display:"flex", alignItems:"center", justifyContent:"center",
+                    background:"#131313", border:`1px solid ${codeEntryError ? "#6b2a2a" : char ? "#3a3a3a" : "#262626"}`,
+                    color:"#f2f2f2", fontFamily:"'IBM Plex Mono',monospace", fontSize:isPhone ? 21 : 25, fontWeight:500,
+                    transition:"border-color 0.15s, box-shadow 0.15s", boxSizing:"border-box",
+                  }}
+                >
+                  {char}
+                </span>
+              );
+            })}
+            <input
+              value={codeEntry}
+              onChange={(e) => { setCodeEntry(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6)); if (codeEntryError) setCodeEntryError(""); }}
+              autoFocus
+              autoComplete="one-time-code"
+              autoCapitalize="characters"
+              spellCheck={false}
+              maxLength={12}
+              aria-label="Test code, 6 characters"
+              aria-invalid={Boolean(codeEntryError)}
+              style={{ position:"absolute", inset:0, width:"100%", height:"100%", opacity:0, border:"none", background:"transparent", color:"transparent", caretColor:"transparent", fontSize:16, cursor:"text" }}
+            />
+          </label>
+
+          <div role="alert" style={{ minHeight:20, color:"#f08a8a", fontSize:13.5, margin:"14px 0 10px" }}>{codeEntryError}</div>
+
+          <button type="submit" disabled={!codeReady} className="dv-join-primary" style={joinPrimaryButton(codeReady || codeEntryBusy)}>
+            {codeEntryBusy ? "Checking code…" : "Start test"}
+          </button>
+          <div style={{ color:"#6e6e6e", fontSize:12.5, marginTop:16 }}>
+            Signed in as <span style={{ color:"#a3a3a3" }}>{currentUser.email || currentUser.name || "student"}</span>
           </div>
-        </nav>
-
-        <main style={{ flex:1, display:"flex", alignItems:"center", justifyContent:"center", padding:"40px 16px", boxSizing:"border-box" }}>
-          <form
-            onSubmit={(e) => { e.preventDefault(); if (codeReady) submitTestCode(); }}
-            style={{ width:"min(440px, 100%)", textAlign:"center" }}
-          >
-            <div style={{ fontFamily:"'IBM Plex Mono',monospace", fontSize:12, letterSpacing:"0.14em", textTransform:"uppercase", color:"#8e8e8e", marginBottom:12 }}>Join a test</div>
-            <h1 style={{ color:"#f2f2f2", fontSize:isPhone ? 26 : 30, fontWeight:600, margin:"0 0 10px", letterSpacing:"-0.01em" }}>Enter your test code</h1>
-            <p style={{ color:"#a3a3a3", fontSize:15, lineHeight:1.6, margin:"0 auto 32px", maxWidth:360 }}>
-              Your instructor shared a 6-character code. The test opens as soon as it's checked.
-            </p>
-
-            <label className="dv-code-boxes" style={{ position:"relative", display:"flex", justifyContent:"center", gap:isPhone ? 6 : 10, cursor:"text" }}>
-              {Array.from({ length: 6 }, (_, index) => {
-                const char = codeEntry[index] || "";
-                const isNext = index === Math.min(codeEntry.length, 5) && codeEntry.length < 6;
-                return (
-                  <span
-                    key={index}
-                    aria-hidden="true"
-                    className={`dv-code-box${isNext ? " is-next" : ""}`}
-                    style={{
-                      width:boxSize, height:boxSize + 10, borderRadius:10, display:"flex", alignItems:"center", justifyContent:"center",
-                      background:"#1a1a1a", border:`1px solid ${codeEntryError ? "#6b2a2a" : char ? "#3a3a3a" : "#262626"}`,
-                      color:"#f2f2f2", fontFamily:"'IBM Plex Mono',monospace", fontSize:isPhone ? 22 : 26, fontWeight:500,
-                      transition:"border-color 0.15s, box-shadow 0.15s", boxSizing:"border-box",
-                    }}
-                  >
-                    {char}
-                  </span>
-                );
-              })}
-              <input
-                value={codeEntry}
-                onChange={(e) => { setCodeEntry(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6)); if (codeEntryError) setCodeEntryError(""); }}
-                autoFocus
-                autoComplete="one-time-code"
-                autoCapitalize="characters"
-                spellCheck={false}
-                maxLength={12}
-                aria-label="Test code, 6 characters"
-                aria-invalid={Boolean(codeEntryError)}
-                style={{ position:"absolute", inset:0, width:"100%", height:"100%", opacity:0, border:"none", background:"transparent", color:"transparent", caretColor:"transparent", fontSize:16, cursor:"text" }}
-              />
-            </label>
-
-            <div role="alert" style={{ minHeight:22, color:"#f08a8a", fontSize:13.5, marginTop:14 }}>{codeEntryError}</div>
-
-            <button
-              type="submit"
-              disabled={!codeReady}
-              className="dv-code-submit"
-              style={{
-                width:"100%", marginTop:10, padding:"13px 18px", borderRadius:10, border:"none",
-                background: codeReady || codeEntryBusy ? "#ececec" : "#2a2a2a", color: codeReady || codeEntryBusy ? "#131313" : "#6e6e6e",
-                fontFamily:"inherit", fontSize:15, fontWeight:600, cursor: codeReady ? "pointer" : "not-allowed", transition:"background 0.15s",
-              }}
-            >
-              {codeEntryBusy ? "Checking code…" : "Start test"}
-            </button>
-
-            <p style={{ color:"#6e6e6e", fontSize:13, lineHeight:1.6, margin:"22px 0 0" }}>
-              Signed in as {currentUser.email || currentUser.name || "student"}.
-            </p>
-          </form>
-        </main>
-      </div>
-    );
+        </form>
+        {renderJoinRules()}
+      </>
+    ));
   }
 
   if (view === "testLink") {
     const info = linkTestInfo;
     const startsAtMs = info?.startsAt ? new Date(info.startsAt).getTime() : NaN;
     const secondsToStart = Number.isFinite(startsAtMs) ? Math.max(0, Math.floor((startsAtMs - Date.now()) / 1000)) : null;
-    let icon = "⏳";
-    let heading = "Opening your test...";
+    const tones = {
+      wait: { color:"#e8b04a", label:"Waiting to start" },
+      soon: { color:"#6aa8ff", label:"Scheduled" },
+      done: { color:"#5fc48a", label:"Submitted" },
+      over: { color:"#8e8e8e", label:"Ended" },
+      error: { color:"#f08a8a", label:"Not available" },
+      load: { color:"#8e8e8e", label:"Loading" },
+    };
+    let tone = tones.load;
+    let heading = "Opening your test…";
     let detail = "Please wait a moment.";
+    let waiting = false;
 
     if (linkTestError) {
-      icon = "🔗";
-      heading = "Link not available";
-      detail = linkTestError;
+      tone = tones.error; heading = "Link not available"; detail = linkTestError;
     } else if (info?.attemptUsed) {
-      icon = "✅";
-      heading = "You have already taken this test";
-      detail = `Your answers for "${info.title}" were submitted. Results will be shared by your instructor.`;
+      tone = tones.done; heading = info.title; detail = "You've already submitted this test. Your instructor will share the results.";
     } else if (info?.status === "SCHEDULED") {
-      icon = "🗓️";
-      heading = `${info.title} starts soon`;
-      detail = `Starts on ${formatPortalDate(info.startsAt)}${secondsToStart !== null ? ` (in ${formatCountdown(secondsToStart)})` : ""}. Keep this page open; the test will open by itself.`;
+      tone = tones.soon; heading = info.title; waiting = true;
+      detail = `Starts ${formatPortalDate(info.startsAt)}. Keep this page open and the test will open by itself.`;
     } else if (info?.status === "DRAFT") {
-      icon = "🕒";
-      heading = `${info.title} has not started yet`;
-      detail = "Keep this page open; it will open as soon as your instructor starts the test.";
+      tone = tones.wait; heading = info.title; waiting = true;
+      detail = "Your instructor hasn't started the test yet. Keep this page open and it will open by itself.";
     } else if (info?.status === "ENDED") {
-      icon = "🏁";
-      heading = `${info.title} has ended`;
-      detail = "This test is no longer accepting answers.";
+      tone = tones.over; heading = info.title; detail = "This test has ended and is no longer accepting answers.";
     }
 
-    return (
-      <div style={{ ...S.app, minHeight:"100vh" }}>
-        <nav style={S.nav}>
-          <DevOrbitLogo onClick={() => { leaveTestLink(); setView("home"); }} />
-        </nav>
-        <div style={{ minHeight:"calc(100vh - 80px)", display:"flex", alignItems:"center", justifyContent:"center", padding:"32px 16px", boxSizing:"border-box" }}>
-          <div style={{ width:"min(520px, 100%)", background:"linear-gradient(180deg,#141422,#0d0d15)", border:"1px solid #2b2b45", borderRadius:24, padding:"32px 26px", textAlign:"center" }}>
-            <div style={{ fontSize:56 }}>{icon}</div>
-            <h1 style={{ color:"#f5f6ff", fontSize:26, margin:"14px 0 10px" }}>{heading}</h1>
-            <p style={{ color:"#a9aed0", fontSize:15, lineHeight:1.7, margin:"0 0 22px" }}>{detail}</p>
-            {info && !linkTestError && (
-              <div style={{ color:"#7a7f9e", fontSize:13, marginBottom:20 }}>
-                {info.questionCount} questions · {info.durationMinutes} minutes
-              </div>
-            )}
-            <button type="button" onClick={() => { leaveTestLink(); openContest(); }} style={{ ...S.btn("default"), width:"100%" }}>
-              Go to Dashboard
-            </button>
+    const countdownParts = waiting && secondsToStart !== null && info?.status === "SCHEDULED"
+      ? [
+          ["days", Math.floor(secondsToStart / 86400)],
+          ["hrs", Math.floor((secondsToStart % 86400) / 3600)],
+          ["min", Math.floor((secondsToStart % 3600) / 60)],
+          ["sec", secondsToStart % 60],
+        ].filter(([unit, value], index, parts) => unit !== "days" || value > 0)
+      : null;
+
+    return renderJoinShell(() => { leaveTestLink(); openContest(); }, (
+      <>
+        <div style={{ ...joinCard, textAlign:"center" }}>
+          <div style={{ display:"inline-flex", alignItems:"center", gap:8, padding:"6px 12px", borderRadius:999, border:"1px solid #2a2a2a", background:"#131313", color:tone.color, fontSize:12.5, fontWeight:500, marginBottom:18 }}>
+            <span className="dv-join-dot" style={{ width:7, height:7, borderRadius:"50%", background:tone.color, color:tone.color, animation: waiting ? "dvPulse 1.8s ease-out infinite" : "none" }} />
+            {tone.label}
           </div>
+          <h1 style={{ color:"#f2f2f2", fontSize:isPhone ? 24 : 28, fontWeight:600, margin:"0 0 10px", letterSpacing:"-0.01em", overflowWrap:"anywhere" }}>{heading}</h1>
+          <p style={{ color:"#a3a3a3", fontSize:14.5, lineHeight:1.6, margin:"0 auto", maxWidth:360 }}>{detail}</p>
+
+          {countdownParts && (
+            <div style={{ display:"flex", justifyContent:"center", gap:isPhone ? 8 : 10, marginTop:24 }} aria-label="Time until the test starts">
+              {countdownParts.map(([unit, value]) => (
+                <div key={unit} style={{ minWidth:isPhone ? 58 : 66, padding:"10px 6px", borderRadius:10, background:"#131313", border:"1px solid #262626" }}>
+                  <div style={{ fontFamily:"'IBM Plex Mono',monospace", fontSize:isPhone ? 22 : 26, color:"#f2f2f2", fontWeight:500 }}>{String(value).padStart(2, "0")}</div>
+                  <div style={{ ...joinEyebrow, fontSize:10.5, marginTop:2 }}>{unit}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {info && !linkTestError && (
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", marginTop:24, border:"1px solid #222", borderRadius:12, overflow:"hidden" }}>
+              {[["Questions", info.questionCount], ["Duration", `${info.durationMinutes} min`]].map(([label, value], index) => (
+                <div key={label} style={{ padding:"14px 10px", borderLeft: index ? "1px solid #222" : "none" }}>
+                  <div style={{ fontFamily:"'IBM Plex Mono',monospace", fontSize:20, color:"#f2f2f2" }}>{value}</div>
+                  <div style={{ ...joinEyebrow, fontSize:10.5, marginTop:4 }}>{label}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <button type="button" onClick={() => { leaveTestLink(); openContest(); }} className="dv-join-secondary" style={{ ...joinSecondaryButton, marginTop:24 }}>
+            Go to dashboard
+          </button>
         </div>
-      </div>
-    );
+        {waiting && renderJoinRules()}
+      </>
+    ));
   }
 
   if (view === "thankYou") {
