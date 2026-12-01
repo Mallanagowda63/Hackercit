@@ -14132,46 +14132,92 @@ function CodingPlatform() {
 
   if (view === "testCode") {
     const codeReady = codeEntry.length === 6 && !codeEntryBusy;
+    const leaveToDashboard = () => { leaveCodePage(); setView("list"); };
+    const boxSize = isPhone ? 44 : 54;
     return (
-      <div style={{ ...S.app, minHeight:"100vh" }}>
-        <nav style={S.nav}>
-          <DevOrbitLogo onClick={() => { leaveCodePage(); setView("list"); }} />
+      <div style={{ minHeight:"100vh", background:"#131313", color:"#e0e0e0", display:"flex", flexDirection:"column", fontFamily:"'IBM Plex Sans','Outfit',system-ui,sans-serif" }}>
+        <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+        <style>{`
+          .dv-code-boxes:focus-within .dv-code-box.is-next { border-color:#ececec; box-shadow:0 0 0 3px rgba(236,236,236,0.08); }
+          .dv-code-boxes:focus-within .dv-code-box.is-next::after { content:""; width:2px; height:26px; background:#ececec; animation:dvCaret 1s steps(1) infinite; }
+          @keyframes dvCaret { 50% { opacity:0; } }
+          .dv-code-submit:not(:disabled):hover { background:#ffffff !important; }
+          .dv-code-back:hover { color:#ececec !important; }
+          @media (prefers-reduced-motion: reduce) { .dv-code-box::after { animation:none !important; } }
+        `}</style>
+
+        <nav style={{ borderBottom:"1px solid #222", background:"#131313" }}>
+          <div style={{ padding:`0 ${isPhone ? 12 : 20}px`, display:"flex", alignItems:"center", justifyContent:"space-between", gap:16 }}>
+            <button onClick={leaveToDashboard} style={{ background:"none", border:"none", padding:"14px 0", cursor:"pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:16, fontWeight:700 }}>ScholarLogic</button>
+            <button onClick={leaveToDashboard} className="dv-code-back" style={{ background:"none", border:"none", cursor:"pointer", color:"#8e8e8e", fontFamily:"inherit", fontSize:14 }}>← Dashboard</button>
+          </div>
         </nav>
-        <div style={{ minHeight:"calc(100vh - 80px)", display:"flex", alignItems:"center", justifyContent:"center", padding:"32px 16px", boxSizing:"border-box" }}>
+
+        <main style={{ flex:1, display:"flex", alignItems:"center", justifyContent:"center", padding:"40px 16px", boxSizing:"border-box" }}>
           <form
             onSubmit={(e) => { e.preventDefault(); if (codeReady) submitTestCode(); }}
-            style={{ width:"min(460px, 100%)", background:"linear-gradient(180deg,#141422,#0d0d15)", border:"1px solid #2b2b45", borderRadius:24, padding:"32px 26px", textAlign:"center", boxSizing:"border-box" }}
+            style={{ width:"min(440px, 100%)", textAlign:"center" }}
           >
-            <div style={{ fontSize:48 }}>🔑</div>
-            <h1 style={{ color:"#f5f6ff", fontSize:26, margin:"14px 0 8px" }}>Enter your test code</h1>
-            <p style={{ color:"#a9aed0", fontSize:14, lineHeight:1.7, margin:"0 0 22px" }}>
-              Type the 6-character code your instructor gave you. The test opens as soon as the code is checked.
+            <div style={{ fontFamily:"'IBM Plex Mono',monospace", fontSize:12, letterSpacing:"0.14em", textTransform:"uppercase", color:"#8e8e8e", marginBottom:12 }}>Join a test</div>
+            <h1 style={{ color:"#f2f2f2", fontSize:isPhone ? 26 : 30, fontWeight:600, margin:"0 0 10px", letterSpacing:"-0.01em" }}>Enter your test code</h1>
+            <p style={{ color:"#a3a3a3", fontSize:15, lineHeight:1.6, margin:"0 auto 32px", maxWidth:360 }}>
+              Your instructor shared a 6-character code. The test opens as soon as it's checked.
             </p>
-            <input
-              value={codeEntry}
-              onChange={(e) => { setCodeEntry(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6)); if (codeEntryError) setCodeEntryError(""); }}
-              placeholder="ABC123"
-              autoFocus
-              autoComplete="off"
-              spellCheck={false}
-              aria-label="Test code"
-              style={{ ...S.input, width:"100%", boxSizing:"border-box", textAlign:"center", fontSize:28, letterSpacing:"0.35em", fontFamily:"'JetBrains Mono', monospace", padding:"14px 12px" }}
-            />
-            {codeEntryError && (
-              <div role="alert" style={{ color:"#ff8a8a", fontSize:13, marginTop:12 }}>{codeEntryError}</div>
-            )}
+
+            <label className="dv-code-boxes" style={{ position:"relative", display:"flex", justifyContent:"center", gap:isPhone ? 6 : 10, cursor:"text" }}>
+              {Array.from({ length: 6 }, (_, index) => {
+                const char = codeEntry[index] || "";
+                const isNext = index === Math.min(codeEntry.length, 5) && codeEntry.length < 6;
+                return (
+                  <span
+                    key={index}
+                    aria-hidden="true"
+                    className={`dv-code-box${isNext ? " is-next" : ""}`}
+                    style={{
+                      width:boxSize, height:boxSize + 10, borderRadius:10, display:"flex", alignItems:"center", justifyContent:"center",
+                      background:"#1a1a1a", border:`1px solid ${codeEntryError ? "#6b2a2a" : char ? "#3a3a3a" : "#262626"}`,
+                      color:"#f2f2f2", fontFamily:"'IBM Plex Mono',monospace", fontSize:isPhone ? 22 : 26, fontWeight:500,
+                      transition:"border-color 0.15s, box-shadow 0.15s", boxSizing:"border-box",
+                    }}
+                  >
+                    {char}
+                  </span>
+                );
+              })}
+              <input
+                value={codeEntry}
+                onChange={(e) => { setCodeEntry(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6)); if (codeEntryError) setCodeEntryError(""); }}
+                autoFocus
+                autoComplete="one-time-code"
+                autoCapitalize="characters"
+                spellCheck={false}
+                maxLength={12}
+                aria-label="Test code, 6 characters"
+                aria-invalid={Boolean(codeEntryError)}
+                style={{ position:"absolute", inset:0, width:"100%", height:"100%", opacity:0, border:"none", background:"transparent", color:"transparent", caretColor:"transparent", fontSize:16, cursor:"text" }}
+              />
+            </label>
+
+            <div role="alert" style={{ minHeight:22, color:"#f08a8a", fontSize:13.5, marginTop:14 }}>{codeEntryError}</div>
+
             <button
               type="submit"
               disabled={!codeReady}
-              style={{ ...S.btn("submit"), width:"100%", marginTop:18, opacity: codeReady ? 1 : 0.55, cursor: codeReady ? "pointer" : "not-allowed" }}
+              className="dv-code-submit"
+              style={{
+                width:"100%", marginTop:10, padding:"13px 18px", borderRadius:10, border:"none",
+                background: codeReady || codeEntryBusy ? "#ececec" : "#2a2a2a", color: codeReady || codeEntryBusy ? "#131313" : "#6e6e6e",
+                fontFamily:"inherit", fontSize:15, fontWeight:600, cursor: codeReady ? "pointer" : "not-allowed", transition:"background 0.15s",
+              }}
             >
-              {codeEntryBusy ? "Checking..." : "Start test"}
+              {codeEntryBusy ? "Checking code…" : "Start test"}
             </button>
-            <button type="button" onClick={() => { leaveCodePage(); setView("list"); }} style={{ ...S.btn("default"), width:"100%", marginTop:10 }}>
-              Back to dashboard
-            </button>
+
+            <p style={{ color:"#6e6e6e", fontSize:13, lineHeight:1.6, margin:"22px 0 0" }}>
+              Signed in as {currentUser.email || currentUser.name || "student"}.
+            </p>
           </form>
-        </div>
+        </main>
       </div>
     );
   }
