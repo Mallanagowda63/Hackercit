@@ -134,7 +134,7 @@ exports.getTestReport = async (req, res) => {
       select: {
         id: true, userId: true, assignmentId: true, createdAt: true, totalScore: true, maxScore: true,
         percentage: true, theoryScore: true, codingScore: true,
-        'details.maxTheoryScore': true, 'details.maxCodingScore': true,
+        'details.maxTheoryScore': true, 'details.maxCodingScore': true, 'details.questions.needsReview': true,
       },
     });
 
@@ -219,6 +219,8 @@ exports.getTestReport = async (req, res) => {
         percentage: sub.percentage,
         theoryScore: sub.theoryScore,
         codingScore: sub.codingScore,
+        // Excel / dashboard answers still waiting for an admin's marks.
+        pendingReview: (Array.isArray(sub.details?.questions) ? sub.details.questions : []).filter((q) => q && q.needsReview).length,
         status: sub.percentage !== undefined ? 'Completed' : 'In Progress',
         result: describeResult(attempt, true),
         ...attemptDetails(attempt),
@@ -495,6 +497,9 @@ exports.adjustQuestionMarks = async (req, res) => {
       autoMarks: question.autoMarks ?? question.earnedMarks,
       earnedMarks: Math.round(marks * 100) / 100,
       adjusted: true,
+      needsReview: false,
+      ...(question.needsReview || question.status === 'Pending review' ? { status: 'Reviewed' } : {}),
+      ...(req.body?.feedback !== undefined ? { feedback: String(req.body.feedback || '').trim().slice(0, 4000) } : {}),
       adjustedAt: new Date().toISOString(),
       adjustedBy: req.user.email || String(req.user.id),
     };

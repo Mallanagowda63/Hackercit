@@ -1,4 +1,4 @@
-const { useState, useRef, useEffect } = React;
+const { useState, useRef, useEffect, useMemo } = React;
 
 const API_HOST = window.location.hostname || "127.0.0.1";
 const LOCAL_API_PROTOCOL = window.location.protocol === "https:" ? "https:" : "http:";
@@ -474,13 +474,18 @@ function mapProblemRecord(problem) {
     fnName: problem.fnName || "",
     difficulty: problem.difficulty || "Medium",
     tags: Array.isArray(problem.tags) ? problem.tags : [],
-    acceptance: problem.acceptance || (type === "theory" ? "Theory MCQ" : type === "web" ? "Web project" : "Custom"),
+    acceptance: problem.acceptance || (type === "theory" ? "Theory MCQ" : type === "web" ? "Web project" : type === "sql" ? "SQL" : type === "excel" ? "Excel" : type === "dashboard" ? "Dashboard" : "Custom"),
     description: problem.description || problem.statement || "",
     statement: problem.statement || problem.description || "",
     options: Array.isArray(problem.options) ? problem.options : [],
     correctAnswer: problem.correctAnswer || null,
     explanation: problem.explanation || null,
-    marks: problem.marks || (type === "theory" ? 2 : type === "web" ? 20 : 10),
+    marks: problem.marks || (type === "theory" ? 2 : type === "web" || type === "excel" || type === "dashboard" ? 20 : 10),
+    dataTables: Array.isArray(problem.dataTables) ? problem.dataTables : [],
+    sqlStarter: problem.sqlStarter || "",
+    sqlSolution: problem.sqlSolution || "",
+    sqlOrderMatters: Boolean(problem.sqlOrderMatters),
+    rubric: problem.rubric || "",
     webFiles: Array.isArray(problem.webFiles) ? problem.webFiles : [],
     webChecks: Array.isArray(problem.webChecks) ? problem.webChecks : [],
     webSolution: Array.isArray(problem.webSolution) ? problem.webSolution : [],
@@ -967,6 +972,7 @@ function highlightCodeLine(line = "", language = "javascript") {
   if (!line) return [{ text: "", color: C.text }];
   if (language === "html") return highlightHtmlLine(line, C);
   if (language === "css") return highlightCssLine(line, C);
+  if (language === "sql") return highlightSqlLine(line, C);
 
   const isPython = language === "python";
   // Lines inside a /** ... */ block (or Python docstring markers are left as normal text).
@@ -2415,6 +2421,1593 @@ function WebAnswerViewer({ open, title, files, checks, onClose, isPhone }) {
           <WebWorkbench files={files || []} onChange={() => {}} readOnly canManageFiles={false} checks={checks} checkResult={checks ? { results: checks, status: checks.every((item) => item.status === "pass") ? "ACCEPTED" : "PARTIAL", earnedPoints: checks.filter((item) => item.status === "pass").reduce((sum, item) => sum + (Number(item.points) || 1), 0), totalPoints: checks.reduce((sum, item) => sum + (Number(item.points) || 1), 0) } : null} isPhone={isPhone} />
         </div>
       </div>
+    </div>
+  );
+}
+
+
+// ── DATA ANALYTICS (SQL / Excel / dashboards) ────────────────────────────────
+// The shared engine (CSV tables, formulas, chart data, result comparison) is window.DevOrbitData
+// (data-tools.cjs); sample datasets and ready-made questions are window.DevOrbitDataPresets.
+const dataTools = () => window.DevOrbitData || null;
+const dataPresets = () => window.DevOrbitDataPresets || { datasets: [], questions: [] };
+const DATA_TYPE_INFO = {
+  sql: { label: "SQL", badge: "SQL", color: "#6aa8ff", icon: "🗄️" },
+  excel: { label: "Excel", badge: "EXCEL", color: "#4cb782", icon: "📗" },
+  dashboard: { label: "Dashboard", badge: "DASHBOARD", color: "#e9b84a", icon: "📊" },
+};
+const isDataProblemType = (type) => type === "sql" || type === "excel" || type === "dashboard";
+// Categorical chart colours, in fixed order (validated for colour-blind separation on the dark surface).
+const CHART_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
+const DATA_MONO = "'IBM Plex Mono','JetBrains Mono',monospace";
+
+function firstTableName(tables) {
+  return (Array.isArray(tables) && tables[0]?.name) || "data";
+}
+
+function emptyDataAnswer(problem) {
+  const tools = dataTools();
+  if (problem.type === "sql") return { query: problem.sqlStarter || `SELECT *\nFROM ${firstTableName(problem.dataTables)}\nLIMIT 10;` };
+  if (problem.type === "excel") return { workbook: tools ? tools.workbookFromTables(problem.dataTables || []) : { sheets: [{ name: "Sheet1", cells: {} }] } };
+  return { dashboard: { title: "", charts: [], insights: "" } };
+}
+
+// A saved answer ({ answer } or { code }) back into the editor's shape, or null.
+function dataAnswerFromSaved(type, saved) {
+  if (!saved) return null;
+  if (saved.answer && typeof saved.answer === "object") {
+    if (type === "sql" && typeof saved.answer.query === "string") return { query: saved.answer.query };
+    if (type === "excel" && saved.answer.workbook) return { workbook: saved.answer.workbook };
+    if (type === "dashboard" && saved.answer.dashboard) return { dashboard: saved.answer.dashboard };
+  }
+  if (typeof saved.code !== "string" || !saved.code) return null;
+  if (type === "sql") return { query: saved.code };
+  try {
+    const parsed = JSON.parse(saved.code);
+    if (type === "excel" && parsed && Array.isArray(parsed.sheets)) return { workbook: parsed };
+    if (type === "dashboard" && parsed && typeof parsed === "object") return { dashboard: parsed };
+  } catch {}
+  return null;
+}
+
+function dataAnswerCode(type, answer) {
+  if (!answer) return "";
+  if (type === "sql") return String(answer.query || "");
+  return JSON.stringify(type === "excel" ? answer.workbook : answer.dashboard);
+}
+
+const DATA_PRACTICE_DRAFT_PREFIX = "devorbit.dataAnswer.";
+function loadDataPracticeDraft(problem) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DATA_PRACTICE_DRAFT_PREFIX + (problem.dbId || problem.id)) || "null");
+    return parsed && typeof parsed === "object" ? dataAnswerFromSaved(problem.type, { answer: parsed }) : null;
+  } catch {
+    return null;
+  }
+}
+function saveDataPracticeDraft(problem, answer) {
+  try {
+    const key = DATA_PRACTICE_DRAFT_PREFIX + (problem.dbId || problem.id);
+    if (answer) localStorage.setItem(key, JSON.stringify(answer));
+    else localStorage.removeItem(key);
+  } catch {}
+}
+
+function formatDataNumber(value, compact = false) {
+  if (typeof value !== "number" || !isFinite(value)) return value === null || value === undefined ? "" : String(value);
+  try {
+    // Axis labels use K / M; full values use Indian digit grouping.
+    return compact ? new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value) : new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(value);
+  } catch {
+    return String(Math.round(value * 100) / 100);
+  }
+}
+
+// ── Running SQL in the browser ────────────────────────────────────────────────
+// Queries run in a Web Worker with SQLite (sql.js), so a slow query can be stopped without
+// freezing the page.
+const SQL_WORKER_SOURCE = `
+let ready = null;
+self.onmessage = async (event) => {
+  const { id, base, setup, query } = event.data;
+  try {
+    if (!ready) {
+      importScripts(base + "/vendor/sql-wasm.js");
+      ready = initSqlJs({ locateFile: () => base + "/vendor/sql-wasm.wasm" });
+    }
+    const SQL = await ready;
+    const db = new SQL.Database();
+    try {
+      db.run(setup);
+      const started = performance.now();
+      const results = db.exec(query);
+      self.postMessage({ id, ms: Math.round(performance.now() - started), results: results.map((r) => ({ columns: r.columns, values: r.values.slice(0, 1000), total: r.values.length })) });
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    self.postMessage({ id, error: String((error && error.message) || error) });
+  }
+};`;
+let sqlWorker = null;
+let sqlWorkerSeq = 0;
+const sqlWorkerPending = new Map();
+function getSqlWorker() {
+  if (sqlWorker) return sqlWorker;
+  const url = URL.createObjectURL(new Blob([SQL_WORKER_SOURCE], { type: "text/javascript" }));
+  sqlWorker = new Worker(url);
+  sqlWorker.onmessage = (event) => {
+    const done = sqlWorkerPending.get(event.data.id);
+    sqlWorkerPending.delete(event.data.id);
+    if (done) done(event.data);
+  };
+  return sqlWorker;
+}
+function runSqlInBrowser(tables, query, timeoutMs = 8000) {
+  return new Promise((resolve) => {
+    const tools = dataTools();
+    if (!tools) { resolve({ error: "The data tools did not load. Refresh the page." }); return; }
+    let setup;
+    try { setup = tools.tablesToSql(tables || []); } catch (error) { resolve({ error: `The data could not be loaded: ${error.message}` }); return; }
+    const worker = getSqlWorker();
+    const id = ++sqlWorkerSeq;
+    const timer = setTimeout(() => {
+      sqlWorkerPending.delete(id);
+      worker.terminate();
+      sqlWorker = null;
+      sqlWorkerPending.forEach((done) => done({ error: "Stopped." }));
+      sqlWorkerPending.clear();
+      resolve({ error: `Your query took too long (over ${Math.round(timeoutMs / 1000)} seconds) and was stopped.` });
+    }, timeoutMs);
+    sqlWorkerPending.set(id, (data) => {
+      clearTimeout(timer);
+      if (data.error) { resolve({ error: data.error.replace(/^Error:\s*/, "") }); return; }
+      const list = data.results || [];
+      const last = [...list].reverse().find((item) => item.columns && item.columns.length);
+      resolve(last ? { columns: last.columns, rows: last.values, total: last.total, ms: data.ms } : { columns: [], rows: [], total: 0, ms: data.ms, note: "The query ran but did not return a table." });
+    });
+    worker.postMessage({ id, base: window.location.origin, setup, query: String(query || "") });
+  });
+}
+
+function highlightSqlLine(line, C) {
+  const keywords = new Set(["SELECT", "FROM", "WHERE", "GROUP", "BY", "ORDER", "HAVING", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "ON", "AS", "AND", "OR", "NOT", "IN", "IS", "NULL", "LIKE", "BETWEEN", "LIMIT", "OFFSET", "DISTINCT", "CASE", "WHEN", "THEN", "ELSE", "END", "UNION", "ALL", "WITH", "RECURSIVE", "INSERT", "UPDATE", "DELETE", "CREATE", "TABLE", "VIEW", "INTO", "VALUES", "SET", "DESC", "ASC", "EXISTS", "OVER", "PARTITION", "DROP", "ALTER", "INTERSECT", "EXCEPT", "USING", "NATURAL"]);
+  const pieces = [];
+  const push = (text, color) => { if (text) pieces.push({ text, color }); };
+  let i = 0;
+  while (i < line.length) {
+    const rest = line.slice(i);
+    if (rest.startsWith("--")) { push(rest, C.comment); break; }
+    if (rest[0] === "'" || rest[0] === '"') {
+      const end = rest.indexOf(rest[0], 1);
+      const text = end === -1 ? rest : rest.slice(0, end + 1);
+      push(text, rest[0] === "'" ? C.string : C.fn);
+      i += text.length;
+      continue;
+    }
+    const number = rest.match(/^\d+(\.\d+)?/);
+    if (number && !/[A-Za-z_]/.test(line[i - 1] || "")) { push(number[0], C.number); i += number[0].length; continue; }
+    const word = rest.match(/^[A-Za-z_][A-Za-z0-9_]*/);
+    if (word) {
+      const upper = word[0].toUpperCase();
+      const after = line.slice(i + word[0].length);
+      push(word[0], keywords.has(upper) ? C.keyword : /^\s*\(/.test(after) ? C.fn : C.text);
+      i += word[0].length;
+      continue;
+    }
+    push(rest[0], C.text);
+    i += 1;
+  }
+  return pieces.length ? pieces : [{ text: line, color: C.text }];
+}
+
+// ── Table of rows ─────────────────────────────────────────────────────────────
+function DataGrid({ columns = [], rows = [], total = null, maxHeight = 320, emptyText = "No rows.", light = false }) {
+  const border = light ? "#e5e7eb" : "#262626";
+  const head = light ? "#f3f4f6" : "#1b1b1b";
+  const text = light ? "#111827" : "#d4d4d4";
+  const muted = light ? "#6b7280" : "#6e6e6e";
+  if (!columns.length) return <div style={{ color: muted, fontSize: 13, padding: "10px 2px" }}>{emptyText}</div>;
+  return (
+    <div>
+      <div style={{ maxHeight, overflow: "auto", border: `1px solid ${border}`, borderRadius: 6 }}>
+        <table style={{ borderCollapse: "collapse", fontFamily: DATA_MONO, fontSize: 12.5, minWidth: "100%" }}>
+          <thead>
+            <tr>
+              <th style={{ position: "sticky", top: 0, background: head, color: muted, padding: "6px 8px", borderBottom: `1px solid ${border}`, textAlign: "right", fontWeight: 500, width: 36 }}>#</th>
+              {columns.map((column, index) => (
+                <th key={index} style={{ position: "sticky", top: 0, background: head, color: light ? "#111827" : "#ececec", padding: "6px 10px", borderBottom: `1px solid ${border}`, textAlign: "left", fontWeight: 600, whiteSpace: "nowrap" }}>{column}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, r) => (
+              <tr key={r}>
+                <td style={{ color: muted, padding: "4px 8px", borderBottom: `1px solid ${border}`, textAlign: "right" }}>{r + 1}</td>
+                {row.map((value, c) => (
+                  <td key={c} style={{ color: value === null ? muted : text, fontStyle: value === null ? "italic" : "normal", padding: "4px 10px", borderBottom: `1px solid ${border}`, textAlign: typeof value === "number" ? "right" : "left", whiteSpace: "nowrap", maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {value === null ? "NULL" : typeof value === "number" ? formatDataNumber(value) : String(value)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ color: muted, fontSize: 12, marginTop: 6 }}>
+        {total !== null && total > rows.length ? `Showing ${rows.length} of ${total} rows` : `${rows.length} row${rows.length === 1 ? "" : "s"}`}
+      </div>
+    </div>
+  );
+}
+
+// ── SQL workbench ─────────────────────────────────────────────────────────────
+function SqlWorkbench({ tables = [], query = "", onChange, readOnly = false, checkResult = null, isPhone = false, isCompact = false, toolbarExtra = null, autoRun = false }) {
+  const tools = dataTools();
+  const tablesKey = JSON.stringify(tables);
+  const parsed = useMemo(() => (tools ? tables.map((table) => tools.tableFromCsv(table)) : []), [tablesKey]);
+  const [openTables, setOpenTables] = useState(() => ({ [firstTableName(tables)]: true }));
+  const [run, setRun] = useState(null);
+  const [running, setRunning] = useState(false);
+  const [tab, setTab] = useState("result");
+  const textareaRef = useRef(null);
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  useEffect(() => { if (checkResult) setTab("check"); }, [checkResult]);
+
+  const execute = async (sql = queryRef.current, label = null) => {
+    setRunning(true);
+    setTab("result");
+    const out = await runSqlInBrowser(tables, sql);
+    setRun({ ...out, label });
+    setRunning(false);
+  };
+  useEffect(() => { if (autoRun && String(query).trim()) execute(query); }, [tablesKey]);
+
+  const insertText = (text) => {
+    if (readOnly) return;
+    const ta = textareaRef.current;
+    const value = String(query || "");
+    const start = ta ? ta.selectionStart : value.length;
+    const end = ta ? ta.selectionEnd : value.length;
+    const next = value.slice(0, start) + text + value.slice(end);
+    onChange(next);
+    requestAnimationFrame(() => {
+      const target = textareaRef.current;
+      if (target) { target.focus(); target.selectionStart = target.selectionEnd = start + text.length; }
+    });
+  };
+
+  const tabButton = (id, label, badge = null) => (
+    <button type="button" key={id} onClick={() => setTab(id)} aria-pressed={tab === id}
+      style={{ background: "none", border: "none", borderBottom: `2px solid ${tab === id ? "#e8873a" : "transparent"}`, color: tab === id ? "#f2f2f2" : "#8e8e8e", fontFamily: "inherit", fontSize: 13.5, fontWeight: tab === id ? 600 : 400, padding: "10px 2px 8px", cursor: "pointer", display: "inline-flex", gap: 6, alignItems: "center" }}>
+      {label}{badge}
+    </button>
+  );
+  const stacked = isPhone || isCompact;
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: stacked ? "minmax(0,1fr)" : "220px minmax(0,1fr)", height: stacked ? "auto" : "100%", minHeight: 0, background: "#131313", colorScheme: "dark" }}>
+      <div style={{ borderRight: stacked ? "none" : "1px solid #222", borderBottom: stacked ? "1px solid #222" : "none", overflowY: "auto", padding: "10px 10px 14px", maxHeight: stacked ? 220 : "none" }}>
+        <div style={{ fontSize: 11.5, letterSpacing: "0.08em", textTransform: "uppercase", color: "#8e8e8e", fontWeight: 600, margin: "2px 4px 8px" }}>Tables</div>
+        {parsed.map((table) => (
+          <div key={table.name} style={{ marginBottom: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <button type="button" onClick={() => setOpenTables((prev) => ({ ...prev, [table.name]: !prev[table.name] }))} aria-expanded={Boolean(openTables[table.name])}
+                style={{ flex: 1, minWidth: 0, textAlign: "left", background: "none", border: "none", color: "#ececec", fontFamily: DATA_MONO, fontSize: 13, padding: "5px 4px", cursor: "pointer", display: "flex", gap: 6, alignItems: "center" }}>
+                <span style={{ color: "#6e6e6e", fontSize: 10, width: 10 }}>{openTables[table.name] ? "▾" : "▸"}</span>
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{table.name}</span>
+                <span style={{ color: "#6e6e6e", fontSize: 11.5, marginLeft: "auto" }}>{table.rows.length}</span>
+              </button>
+              <button type="button" onClick={() => execute(`SELECT * FROM "${table.name}" LIMIT 50;`, `Preview of ${table.name}`)} title={`Show the first rows of ${table.name}`}
+                style={{ background: "transparent", border: "1px solid #2e2e2e", color: "#a3a3a3", borderRadius: 5, fontSize: 11, padding: "2px 6px", cursor: "pointer", fontFamily: "inherit" }}>View</button>
+            </div>
+            {openTables[table.name] && (
+              <div style={{ paddingLeft: 18 }}>
+                {table.columns.map((column) => (
+                  <button type="button" key={column.name} onClick={() => insertText(column.name)} title={readOnly ? column.name : "Insert into the query"}
+                    style={{ display: "flex", width: "100%", gap: 8, background: "none", border: "none", padding: "3px 4px", cursor: readOnly ? "default" : "pointer", fontFamily: DATA_MONO, fontSize: 12, color: "#c9c9c9", textAlign: "left" }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{column.name}</span>
+                    <span style={{ marginLeft: "auto", color: column.type === "TEXT" ? "#8cc79b" : "#e8a36a", fontSize: 10.5 }}>{column.type === "TEXT" ? "text" : column.type === "INTEGER" ? "int" : "real"}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div style={{ display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 12px", borderBottom: "1px solid #222", flexShrink: 0, flexWrap: "wrap" }}>
+          <button type="button" onClick={() => execute()} disabled={running} title="Run (Ctrl+Enter)"
+            style={{ background: "#1f1f1f", border: "1px solid #3a3a3a", color: "#ececec", borderRadius: 6, padding: "5px 12px", fontFamily: "inherit", fontSize: 13, fontWeight: 600, cursor: running ? "wait" : "pointer", display: "inline-flex", gap: 7, alignItems: "center" }}>
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l13-7.5z" /></svg>
+            {running ? "Running…" : "Run query"}
+          </button>
+          {!isPhone && <span style={{ fontSize: 12, color: "#6e6e6e" }}>Ctrl+Enter · runs on a fresh copy of the tables</span>}
+          {toolbarExtra && <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>{toolbarExtra}</div>}
+        </div>
+        <div style={{ flex: stacked ? "none" : 1, height: stacked ? 260 : "auto", minHeight: 150, display: "flex", flexDirection: "column", background: "#141414" }}>
+          <CodeEditor
+            value={query}
+            onChange={readOnly ? () => {} : onChange}
+            language="sql"
+            textareaRef={textareaRef}
+            suggestions={false}
+            ariaLabel="SQL query editor"
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); execute(); return; }
+              if (e.key === "Tab" && !readOnly) { e.preventDefault(); insertText("  "); }
+            }}
+          />
+        </div>
+        <div style={{ flex: stacked ? "none" : "0 0 46%", minHeight: 200, display: "flex", flexDirection: "column", borderTop: "1px solid #222" }}>
+          <div style={{ display: "flex", gap: 18, padding: "0 14px", borderBottom: "1px solid #222", flexShrink: 0 }}>
+            {tabButton("result", "Result")}
+            {checkResult && tabButton("check", "Answer check", <span style={{ fontSize: 11, padding: "1px 6px", borderRadius: 999, background: checkResult.passed ? "rgba(76,183,130,0.18)" : "rgba(229,87,95,0.16)", color: checkResult.passed ? "#4cb782" : "#ff8a8a" }}>{checkResult.passed ? "Correct" : checkResult.error && !checkResult.message ? "Error" : "Not yet"}</span>)}
+          </div>
+          <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "12px 14px" }}>
+            {tab === "result" && (
+              !run ? <div style={{ color: "#6e6e6e", fontSize: 13 }}>Run your query to see the result here.</div>
+                : run.error ? <div role="alert" style={{ color: "#ff8a8a", fontFamily: DATA_MONO, fontSize: 13, whiteSpace: "pre-wrap" }}>Error: {run.error}</div>
+                : (
+                  <div>
+                    {(run.label || run.ms !== undefined) && <div style={{ fontSize: 12, color: "#8e8e8e", marginBottom: 8 }}>{run.label || "Your query"}{run.ms !== undefined ? ` · ${run.ms} ms` : ""}</div>}
+                    {run.note ? <div style={{ color: "#a3a3a3", fontSize: 13 }}>{run.note}</div> : <DataGrid columns={run.columns} rows={run.rows} total={run.total} maxHeight={stacked ? 300 : 9999} />}
+                  </div>
+                )
+            )}
+            {tab === "check" && checkResult && (
+              <div style={{ display: "grid", gap: 12 }}>
+                <div role="status" style={{ padding: "10px 12px", borderRadius: 8, border: `1px solid ${checkResult.passed ? "rgba(76,183,130,0.4)" : "rgba(229,87,95,0.4)"}`, background: checkResult.passed ? "rgba(76,183,130,0.08)" : "rgba(229,87,95,0.07)", color: checkResult.passed ? "#4cb782" : "#ffb0b0", fontSize: 13.5, lineHeight: 1.5 }}>
+                  <b>{checkResult.passed ? "Correct. " : checkResult.error && !checkResult.message ? "" : "Not correct yet. "}</b>{checkResult.message || checkResult.error}
+                  {checkResult.submitted && <span style={{ color: "#8e8e8e" }}> · saved as your answer</span>}
+                </div>
+                {checkResult.result && (
+                  <div>
+                    <div style={{ fontSize: 12.5, color: "#a3a3a3", marginBottom: 6 }}>Your result</div>
+                    <DataGrid columns={checkResult.result.columns} rows={checkResult.result.rows} total={checkResult.result.rowCount} maxHeight={240} />
+                  </div>
+                )}
+                {checkResult.expected && !checkResult.passed && (
+                  <div>
+                    <div style={{ fontSize: 12.5, color: "#a3a3a3", marginBottom: 6 }}>Expected result</div>
+                    <DataGrid columns={checkResult.expected.columns} rows={checkResult.expected.rows} total={checkResult.expected.rowCount} maxHeight={240} />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Spreadsheet ───────────────────────────────────────────────────────────────
+const SHEET_FUNCTION_HELP = [
+  ["SUM(A2:A20)", "add numbers"], ["AVERAGE(range)", "mean"], ["MIN / MAX(range)", "smallest / largest"],
+  ["COUNT / COUNTA(range)", "count numbers / non-empty cells"], ["ROUND(x, digits)", "round"],
+  ["IF(test, yes, no)", "e.g. =IF(B2>=75,\"A\",\"B\")"], ["IFS / IFERROR", "several tests / fallback for errors"],
+  ["AND / OR / NOT", "combine tests"], ["COUNTIF(range, \">50\")", "count matching cells"],
+  ["SUMIF(range, \"North\", sum_range)", "sum matching rows"], ["AVERAGEIF / COUNTIFS / SUMIFS", "more conditions"],
+  ["VLOOKUP(key, A2:D20, 3, FALSE)", "look up a row"], ["INDEX(range, MATCH(key, range, 0))", "flexible lookup"],
+  ["XLOOKUP(key, look_range, return_range)", "modern lookup"], ["RANK / LARGE / SMALL / MEDIAN / STDEV", "statistics"],
+  ["LEFT / RIGHT / MID / LEN / UPPER / LOWER / PROPER / TRIM", "text"], ["CONCAT / TEXTJOIN / &", "join text"],
+];
+
+function SpreadsheetEditor({ workbook, onChange, readOnly = false, isPhone = false }) {
+  const tools = dataTools();
+  const book = workbook && Array.isArray(workbook.sheets) && workbook.sheets.length ? workbook : { sheets: [{ name: "Sheet1", cells: {} }] };
+  const [sheetIndex, setSheetIndex] = useState(0);
+  const activeIndex = Math.min(sheetIndex, book.sheets.length - 1);
+  const sheet = book.sheets[activeIndex];
+  const cells = sheet.cells || {};
+  const [sel, setSel] = useState({ r: 0, c: 0 });
+  const [anchor, setAnchor] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [showFormulas, setShowFormulas] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
+  const historyRef = useRef([]);
+  const gridRef = useRef(null);
+  const dragRef = useRef(false);
+  const engine = useMemo(() => (tools ? tools.createWorkbookEngine(book) : null), [book]);
+
+  useEffect(() => {
+    const stop = () => { dragRef.current = false; };
+    window.addEventListener("mouseup", stop);
+    return () => window.removeEventListener("mouseup", stop);
+  }, []);
+  useEffect(() => { setSel({ r: 0, c: 0 }); setAnchor(null); setEditing(null); }, [activeIndex]);
+
+  if (!tools) return <div style={{ padding: 20, color: "#a3a3a3" }}>The spreadsheet could not load. Refresh the page.</div>;
+
+  let usedRows = 0;
+  let usedCols = 0;
+  Object.keys(cells).forEach((id) => {
+    const p = tools.parseCellId(id);
+    if (p) { usedRows = Math.max(usedRows, p.row + 1); usedCols = Math.max(usedCols, p.col + 1); }
+  });
+  const rowCount = Math.min(3000, Math.max(40, usedRows + 20));
+  const colCount = Math.min(52, Math.max(12, usedCols + 3));
+  const id = (r, c) => tools.cellId(c, r);
+  const range = anchor
+    ? { top: Math.min(anchor.r, sel.r), bottom: Math.max(anchor.r, sel.r), left: Math.min(anchor.c, sel.c), right: Math.max(anchor.c, sel.c) }
+    : { top: sel.r, bottom: sel.r, left: sel.c, right: sel.c };
+  const inRange = (r, c) => r >= range.top && r <= range.bottom && c >= range.left && c <= range.right;
+  const rawAt = (r, c) => cells[id(r, c)] ?? "";
+
+  const writeCells = (changes) => {
+    if (readOnly) return;
+    historyRef.current = [...historyRef.current.slice(-49), book];
+    const nextCells = { ...cells };
+    Object.keys(changes).forEach((key) => {
+      const value = changes[key];
+      if (value === null || value === undefined || value === "") delete nextCells[key];
+      else nextCells[key] = String(value);
+    });
+    onChange({ ...book, sheets: book.sheets.map((s, i) => (i === activeIndex ? { ...s, cells: nextCells } : s)) });
+  };
+  const undo = () => {
+    const previous = historyRef.current.pop();
+    if (previous) onChange(previous);
+  };
+  const focusGrid = () => requestAnimationFrame(() => gridRef.current?.focus({ preventScroll: true }));
+  const reveal = (r, c) => requestAnimationFrame(() => {
+    const el = gridRef.current?.querySelector(`[data-cell="${id(r, c)}"]`);
+    if (el) el.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+  const moveTo = (r, c, extend = false) => {
+    const next = { r: Math.max(0, Math.min(rowCount - 1, r)), c: Math.max(0, Math.min(colCount - 1, c)) };
+    if (extend) { if (!anchor) setAnchor(sel); }
+    else setAnchor(null);
+    setSel(next);
+    reveal(next.r, next.c);
+  };
+  const startEdit = (initial = null) => {
+    if (readOnly) return;
+    setEditing({ value: initial !== null ? initial : String(rawAt(sel.r, sel.c)) });
+  };
+  const commitEdit = (dr = 0, dc = 0) => {
+    if (!editing) return;
+    const value = editing.value;
+    setEditing(null);
+    if (value !== String(rawAt(sel.r, sel.c))) writeCells({ [id(sel.r, sel.c)]: value });
+    if (dr || dc) moveTo(sel.r + dr, sel.c + dc);
+    focusGrid();
+  };
+  const clearRange = () => {
+    const changes = {};
+    for (let r = range.top; r <= range.bottom; r += 1) for (let c = range.left; c <= range.right; c += 1) if (cells[id(r, c)] !== undefined) changes[id(r, c)] = null;
+    if (Object.keys(changes).length) writeCells(changes);
+  };
+  // Ctrl+D: copy the top cell of each selected column down (formulas move like in Excel).
+  const fillDown = () => {
+    const changes = {};
+    const single = range.top === range.bottom;
+    const sourceRow = single ? range.top - 1 : range.top;
+    if (sourceRow < 0) return;
+    for (let c = range.left; c <= range.right; c += 1) {
+      const raw = rawAt(sourceRow, c);
+      for (let r = single ? range.top : range.top + 1; r <= range.bottom; r += 1) changes[id(r, c)] = tools.shiftFormula(raw, r - sourceRow, 0);
+    }
+    writeCells(changes);
+  };
+  // Sorts the rows under the header (row 1) by the selected column; formulas move with their rows.
+  const sortRows = (direction) => {
+    if (usedRows < 3) return;
+    const column = sel.c;
+    const rows = [];
+    for (let r = 1; r < usedRows; r += 1) {
+      const raws = [];
+      for (let c = 0; c < usedCols; c += 1) raws.push(rawAt(r, c));
+      rows.push({ from: r, raws, key: engine.value(sheet.name, id(r, column)) });
+    }
+    const kind = (v) => (v === null || v === "" ? 2 : typeof v === "number" ? 0 : 1);
+    rows.sort((a, b) => {
+      const ka = kind(a.key); const kb = kind(b.key);
+      if (ka !== kb) return ka - kb;
+      if (ka === 2) return 0;
+      const cmp = ka === 0 ? a.key - b.key : String(a.key).localeCompare(String(b.key));
+      return direction === "asc" ? cmp : -cmp;
+    });
+    const changes = {};
+    rows.forEach((row, index) => {
+      const to = index + 1;
+      row.raws.forEach((raw, c) => { changes[id(to, c)] = raw === "" ? null : tools.shiftFormula(raw, to - row.from, 0); });
+    });
+    writeCells(changes);
+  };
+  const addSheet = () => {
+    if (readOnly || book.sheets.length >= 10) return;
+    let n = book.sheets.length + 1;
+    while (book.sheets.some((s) => s.name.toLowerCase() === `sheet${n}`)) n += 1;
+    onChange({ ...book, sheets: [...book.sheets, { name: `Sheet${n}`, cells: {} }] });
+    setSheetIndex(book.sheets.length);
+  };
+  const renameSheet = (index) => {
+    if (readOnly) return;
+    const name = window.prompt("Sheet name (letters, numbers, _):", book.sheets[index].name);
+    const clean = String(name || "").trim().replace(/[^A-Za-z0-9_]/g, "_").slice(0, 31);
+    if (!clean || book.sheets.some((s, i) => i !== index && s.name.toLowerCase() === clean.toLowerCase())) return;
+    onChange({ ...book, sheets: book.sheets.map((s, i) => (i === index ? { ...s, name: clean } : s)) });
+  };
+
+  const onGridKeyDown = (e) => {
+    if (editing) return;
+    const ctrl = e.ctrlKey || e.metaKey;
+    const key = e.key;
+    if (key.startsWith("Arrow")) {
+      e.preventDefault();
+      const dr = key === "ArrowDown" ? 1 : key === "ArrowUp" ? -1 : 0;
+      const dc = key === "ArrowRight" ? 1 : key === "ArrowLeft" ? -1 : 0;
+      moveTo(sel.r + dr, sel.c + dc, e.shiftKey);
+      return;
+    }
+    if (key === "Enter") { e.preventDefault(); if (e.shiftKey) moveTo(sel.r - 1, sel.c); else startEdit(); return; }
+    if (key === "Tab") { e.preventDefault(); moveTo(sel.r, sel.c + (e.shiftKey ? -1 : 1)); return; }
+    if (key === "F2") { e.preventDefault(); startEdit(); return; }
+    if (key === "Delete" || key === "Backspace") { e.preventDefault(); clearRange(); return; }
+    if (ctrl && (key === "z" || key === "Z")) { e.preventDefault(); undo(); return; }
+    if (ctrl && (key === "d" || key === "D")) { e.preventDefault(); fillDown(); return; }
+    if (!ctrl && !e.altKey && key.length === 1 && !readOnly) { e.preventDefault(); setAnchor(null); startEdit(key); }
+  };
+
+  const editorKeyDown = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); commitEdit(e.shiftKey ? -1 : 1, 0); }
+    else if (e.key === "Tab") { e.preventDefault(); commitEdit(0, e.shiftKey ? -1 : 1); }
+    else if (e.key === "Escape") { e.preventDefault(); setEditing(null); focusGrid(); }
+  };
+
+  const pointing = editing && editing.value.startsWith("=") && /[=(,+\-*/&<>:^]$/.test(editing.value);
+  const onCellMouseDown = (e, r, c) => {
+    if (e.button !== 0) return;
+    if (pointing) {
+      e.preventDefault();
+      setEditing((prev) => ({ ...prev, value: prev.value + id(r, c) }));
+      return;
+    }
+    if (editing) commitEdit();
+    if (e.shiftKey) { if (!anchor) setAnchor(sel); setSel({ r, c }); }
+    else { setAnchor({ r, c }); setSel({ r, c }); dragRef.current = true; }
+    focusGrid();
+  };
+
+  // Excel-style summary of the selection.
+  let sum = 0; let numbers = 0; let filled = 0;
+  if (range.bottom > range.top || range.right > range.left) {
+    for (let r = range.top; r <= range.bottom && r < usedRows; r += 1) {
+      for (let c = range.left; c <= range.right && c < usedCols; c += 1) {
+        const v = engine.value(sheet.name, id(r, c));
+        if (v !== null && v !== "") filled += 1;
+        if (typeof v === "number") { sum += v; numbers += 1; }
+      }
+    }
+  }
+
+  const raw = String(rawAt(sel.r, sel.c));
+  const toolButton = { background: "transparent", border: "1px solid #333", color: "#d4d4d4", borderRadius: 6, padding: "4px 9px", fontSize: 12.5, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" };
+  const colWidth = 104;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, background: "#131313", position: "relative", colorScheme: "dark" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 10px", borderBottom: "1px solid #222", flexWrap: "wrap", flexShrink: 0 }}>
+        {!readOnly && (
+          <>
+            <button type="button" onClick={undo} disabled={!historyRef.current.length} title="Undo (Ctrl+Z)" style={toolButton}>Undo</button>
+            <button type="button" onClick={fillDown} title="Copy the top cell down the selection (Ctrl+D)" style={toolButton}>Fill down</button>
+            <button type="button" onClick={() => sortRows("asc")} title="Sort the rows under the header by this column" style={toolButton}>Sort A→Z</button>
+            <button type="button" onClick={() => sortRows("desc")} style={toolButton}>Sort Z→A</button>
+          </>
+        )}
+        <button type="button" onClick={() => setShowFormulas((v) => !v)} aria-pressed={showFormulas} style={{ ...toolButton, color: showFormulas ? "#e8873a" : "#d4d4d4", borderColor: showFormulas ? "#e8873a" : "#333" }}>Show formulas</button>
+        <button type="button" onClick={() => setShowHelp((v) => !v)} aria-pressed={showHelp} style={toolButton}>Functions</button>
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 10px", borderBottom: "1px solid #222", flexShrink: 0 }}>
+        <div aria-label="Selected cell" style={{ width: 72, flexShrink: 0, background: "#111", border: "1px solid #2a2a2a", borderRadius: 5, padding: "4px 8px", fontFamily: DATA_MONO, fontSize: 12.5, color: "#ececec", textAlign: "center" }}>
+          {anchor && (range.bottom > range.top || range.right > range.left) ? `${id(range.top, range.left)}:${id(range.bottom, range.right)}` : id(sel.r, sel.c)}
+        </div>
+        <span style={{ color: "#8e8e8e", fontStyle: "italic", fontFamily: "Georgia,serif", fontSize: 14 }}>fx</span>
+        <input
+          aria-label="Formula bar"
+          value={editing ? editing.value : raw}
+          readOnly={readOnly}
+          onFocus={() => { if (!editing && !readOnly) setEditing({ value: raw }); }}
+          onChange={(e) => setEditing({ value: e.target.value })}
+          onKeyDown={editorKeyDown}
+          onBlur={() => { if (editing) commitEdit(); }}
+          style={{ flex: 1, minWidth: 0, background: "#111", border: "1px solid #2a2a2a", borderRadius: 5, padding: "5px 9px", fontFamily: DATA_MONO, fontSize: 13, color: "#ececec", outline: "none" }}
+        />
+      </div>
+
+      <div ref={gridRef} tabIndex={0} onKeyDown={onGridKeyDown} aria-label="Spreadsheet" role="grid"
+        style={{ flex: 1, minHeight: isPhone ? 360 : 0, overflow: "auto", outline: "none", position: "relative", userSelect: "none" }}>
+        <table style={{ borderCollapse: "separate", borderSpacing: 0, tableLayout: "fixed", fontSize: 13 }}>
+          <thead>
+            <tr>
+              <th style={{ position: "sticky", top: 0, left: 0, zIndex: 3, width: 46, minWidth: 46, background: "#1a1a1a", borderRight: "1px solid #2a2a2a", borderBottom: "1px solid #2a2a2a" }} />
+              {Array.from({ length: colCount }, (_, c) => (
+                <th key={c} style={{ position: "sticky", top: 0, zIndex: 2, width: colWidth, minWidth: colWidth, maxWidth: colWidth, background: c >= range.left && c <= range.right ? "#2a2119" : "#1a1a1a", color: c >= range.left && c <= range.right ? "#e8873a" : "#8e8e8e", fontWeight: 500, fontSize: 12, padding: "4px 0", borderRight: "1px solid #262626", borderBottom: "1px solid #2a2a2a" }}>
+                  {tools.indexToCol(c)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {Array.from({ length: rowCount }, (_, r) => (
+              <tr key={r}>
+                <th style={{ position: "sticky", left: 0, zIndex: 1, background: r >= range.top && r <= range.bottom ? "#2a2119" : "#1a1a1a", color: r >= range.top && r <= range.bottom ? "#e8873a" : "#8e8e8e", fontWeight: 500, fontSize: 12, borderRight: "1px solid #2a2a2a", borderBottom: "1px solid #222", height: 26 }}>{r + 1}</th>
+                {Array.from({ length: colCount }, (_, c) => {
+                  const cellKey = id(r, c);
+                  const cellRaw = cells[cellKey];
+                  const isActive = sel.r === r && sel.c === c;
+                  const isEditing = isActive && editing;
+                  let shown = "";
+                  let isNumber = false;
+                  let isError = false;
+                  if (cellRaw !== undefined) {
+                    if (showFormulas && String(cellRaw).startsWith("=")) shown = cellRaw;
+                    else {
+                      const value = engine.value(sheet.name, cellKey);
+                      shown = tools.displayValue(value);
+                      isNumber = typeof value === "number";
+                      isError = tools.isError(value);
+                    }
+                  }
+                  const bold = r === 0 && cellRaw !== undefined && !String(cellRaw).startsWith("=");
+                  return (
+                    <td key={c} data-cell={cellKey}
+                      onMouseDown={(e) => onCellMouseDown(e, r, c)}
+                      onMouseEnter={() => { if (dragRef.current) setSel({ r, c }); }}
+                      onDoubleClick={() => startEdit()}
+                      style={{
+                        position: "relative", height: 26, width: colWidth, maxWidth: colWidth, padding: "0 6px", boxSizing: "border-box",
+                        borderRight: "1px solid #222", borderBottom: "1px solid #222",
+                        background: isActive ? "#1c1c1c" : inRange(r, c) ? "rgba(232,135,58,0.12)" : r === 0 && bold ? "#171717" : "#141414",
+                        outline: isActive ? "2px solid #e8873a" : "none", outlineOffset: -2,
+                        color: isError ? "#ff8a8a" : showFormulas && String(cellRaw || "").startsWith("=") ? "#e9c84a" : "#e0e0e0",
+                        fontWeight: bold ? 600 : 400, fontFamily: isNumber || showFormulas ? DATA_MONO : "inherit", fontSize: isNumber || showFormulas ? 12.5 : 13,
+                        textAlign: isNumber ? "right" : "left", whiteSpace: "nowrap", overflow: isEditing ? "visible" : "hidden", textOverflow: "ellipsis", cursor: "cell",
+                      }}>
+                      {isEditing ? (
+                        <input autoFocus value={editing.value} onChange={(e) => setEditing({ value: e.target.value })} onKeyDown={editorKeyDown}
+                          onBlur={() => { if (!pointing) commitEdit(); }} aria-label={`Edit ${cellKey}`}
+                          style={{ position: "absolute", inset: 0, zIndex: 4, minWidth: colWidth * 2, width: "100%", boxSizing: "border-box", border: "2px solid #e8873a", background: "#0f0f0f", color: "#fff", fontFamily: DATA_MONO, fontSize: 12.5, padding: "0 5px", outline: "none" }} />
+                      ) : shown}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "4px 8px", borderTop: "1px solid #222", background: "#161616", flexShrink: 0, overflowX: "auto" }}>
+        {book.sheets.map((s, index) => (
+          <button type="button" key={s.name + index} onClick={() => setSheetIndex(index)} onDoubleClick={() => renameSheet(index)} title={readOnly ? s.name : "Double-click to rename"}
+            style={{ background: index === activeIndex ? "#242424" : "transparent", border: `1px solid ${index === activeIndex ? "#3a3a3a" : "transparent"}`, borderTop: index === activeIndex ? "2px solid #4cb782" : "2px solid transparent", color: index === activeIndex ? "#f2f2f2" : "#a3a3a3", borderRadius: 4, padding: "4px 12px", fontSize: 12.5, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>
+            {s.name}
+          </button>
+        ))}
+        {!readOnly && book.sheets.length < 10 && <button type="button" onClick={addSheet} title="Add a sheet" aria-label="Add a sheet" style={{ ...toolButton, padding: "2px 9px" }}>+</button>}
+        <span style={{ marginLeft: "auto", fontSize: 12, color: "#8e8e8e", whiteSpace: "nowrap", paddingLeft: 12 }}>
+          {numbers > 0 ? `Sum ${formatDataNumber(sum)} · Average ${formatDataNumber(sum / numbers)} · Count ${filled}` : filled > 0 ? `Count ${filled}` : readOnly ? "Read only" : "Type = to start a formula · Ctrl+D fills down"}
+        </span>
+      </div>
+
+      {showHelp && (
+        <div style={{ position: "absolute", right: 10, top: 82, zIndex: 6, width: 340, maxHeight: "60%", overflowY: "auto", background: "#1b1b1b", border: "1px solid #333", borderRadius: 10, padding: 14, boxShadow: "0 12px 30px rgba(0,0,0,0.5)", fontSize: 12.5 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+            <b style={{ color: "#ececec" }}>Formulas you can use</b>
+            <button type="button" onClick={() => setShowHelp(false)} aria-label="Close" style={{ background: "none", border: "none", color: "#a3a3a3", cursor: "pointer" }}>✕</button>
+          </div>
+          <div style={{ color: "#8e8e8e", marginBottom: 8 }}>Start with <code>=</code>. Click cells while typing a formula to insert them. Use <code>$A$1</code> to keep a reference fixed when filling down, and <code>sheet!A1</code> for other sheets.</div>
+          {SHEET_FUNCTION_HELP.map(([name, text]) => (
+            <div key={name} style={{ marginBottom: 6 }}>
+              <code style={{ color: "#e9c84a", fontSize: 12 }}>{name}</code>
+              <div style={{ color: "#a3a3a3" }}>{text}</div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Charts and dashboards ─────────────────────────────────────────────────────
+function useElementWidth(ref, fallback = 480) {
+  const [width, setWidth] = useState(fallback);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const next = Math.floor(entries[0].contentRect.width);
+      if (next > 0) setWidth(next);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return width;
+}
+
+function niceScale(max, ticks = 4) {
+  if (!(max > 0)) return { max: 1, step: 0.25 };
+  const raw = max / ticks;
+  const power = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= raw) || raw;
+  return { max: Math.ceil(max / step) * step, step };
+}
+
+const AGG_LABELS = { count: "Count", sum: "Sum", avg: "Average", min: "Min", max: "Max", distinct: "Distinct count" };
+function autoChartTitle(chart) {
+  const measure = chart.agg === "count" ? "Count of rows" : `${AGG_LABELS[chart.agg] || "Sum"} of ${chart.y || "value"}`;
+  if (chart.type === "kpi") return measure;
+  if (chart.type === "table") return `${chart.table} (rows)`;
+  if (chart.type === "scatter") return `${chart.y} vs ${chart.x}`;
+  return `${measure} by ${chart.x || "category"}${chart.group && chart.group !== "none" ? ` (${chart.group})` : ""}`;
+}
+
+function ChartView({ chart, tables, height = 240 }) {
+  const tools = dataTools();
+  const ref = useRef(null);
+  const width = useElementWidth(ref);
+  const [tip, setTip] = useState(null);
+  const data = useMemo(() => (tools ? tools.chartData(chart, tables) : { error: "Charts could not load." }), [chart, tables]);
+  const textColor = "#a3a3a3";
+  const grid = "#2a2a2a";
+  const showTip = (e, text) => {
+    const box = ref.current?.getBoundingClientRect();
+    if (box) setTip({ x: e.clientX - box.left, y: e.clientY - box.top, text });
+  };
+  const hideTip = () => setTip(null);
+  const truncate = (s, n) => (String(s).length > n ? `${String(s).slice(0, n - 1)}…` : String(s));
+
+  let body = null;
+  if (data.error) {
+    body = <div style={{ height, display: "flex", alignItems: "center", justifyContent: "center", color: "#8e8e8e", fontSize: 13, textAlign: "center", padding: 12 }}>{data.error}</div>;
+  } else if (chart.type === "kpi") {
+    body = (
+      <div style={{ height: Math.min(height, 130), display: "flex", flexDirection: "column", justifyContent: "center", padding: "0 6px" }}>
+        <div style={{ fontSize: 38, fontWeight: 700, color: "#f2f2f2", letterSpacing: "-0.02em", fontVariantNumeric: "tabular-nums" }}>{formatDataNumber(data.value)}</div>
+        <div style={{ fontSize: 12.5, color: textColor, marginTop: 4 }}>from {data.rows} row{data.rows === 1 ? "" : "s"}{chart.filterField && chart.filterValue !== "" ? ` where ${chart.filterField} ${chart.filterOp} ${chart.filterValue}` : ""}</div>
+      </div>
+    );
+  } else if (chart.type === "table") {
+    body = <DataGrid columns={data.columns} rows={data.rows} total={data.total} maxHeight={height} />;
+  } else if (chart.type === "scatter") {
+    const pts = data.points;
+    if (!pts.length) body = <div style={{ height, color: "#8e8e8e", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center" }}>No numeric points to plot.</div>;
+    else {
+      const pad = { l: 52, r: 14, t: 10, b: 34 };
+      const xs = pts.map((p) => p[0]); const ys = pts.map((p) => p[1]);
+      const minX = Math.min(...xs); const maxX = Math.max(...xs); const minY = Math.min(...ys); const maxY = Math.max(...ys);
+      const sx = (v) => pad.l + (maxX === minX ? 0.5 : (v - minX) / (maxX - minX)) * (width - pad.l - pad.r);
+      const sy = (v) => height - pad.b - (maxY === minY ? 0.5 : (v - minY) / (maxY - minY)) * (height - pad.t - pad.b);
+      const ticks = [0, 0.5, 1];
+      body = (
+        <svg width={width} height={height} role="img" aria-label={autoChartTitle(chart)}>
+          {ticks.map((t) => <line key={t} x1={pad.l} x2={width - pad.r} y1={sy(minY + t * (maxY - minY))} y2={sy(minY + t * (maxY - minY))} stroke={grid} />)}
+          {ticks.map((t) => <text key={`y${t}`} x={pad.l - 6} y={sy(minY + t * (maxY - minY)) + 4} textAnchor="end" fontSize="11" fill={textColor}>{formatDataNumber(minY + t * (maxY - minY), true)}</text>)}
+          {ticks.map((t) => <text key={`x${t}`} x={sx(minX + t * (maxX - minX))} y={height - pad.b + 16} textAnchor="middle" fontSize="11" fill={textColor}>{formatDataNumber(minX + t * (maxX - minX), true)}</text>)}
+          <text x={(pad.l + width - pad.r) / 2} y={height - 4} textAnchor="middle" fontSize="11" fill={textColor}>{chart.x}</text>
+          {pts.map((p, i) => (
+            <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r="4.5" fill={CHART_COLORS[0]} fillOpacity="0.8" stroke="#181818" strokeWidth="1.5"
+              onMouseMove={(e) => showTip(e, `${chart.x}: ${formatDataNumber(p[0])} · ${chart.y}: ${formatDataNumber(p[1])}`)} onMouseLeave={hideTip} />
+          ))}
+        </svg>
+      );
+    }
+  } else if (chart.type === "pie") {
+    let items = data.labels.map((label, i) => ({ label, value: Math.max(0, data.values[i] || 0) })).sort((a, b) => b.value - a.value);
+    if (items.length > 7) {
+      const rest = items.slice(6).reduce((s, i) => s + i.value, 0);
+      items = [...items.slice(0, 6), { label: "Other", value: rest }];
+    }
+    const total = items.reduce((s, i) => s + i.value, 0) || 1;
+    const size = Math.min(height, 200);
+    const r = size / 2 - 4; const inner = r * 0.58; const cx = size / 2; const cy = size / 2;
+    let angle = -Math.PI / 2;
+    const arcs = items.map((item, i) => {
+      const sweep = (item.value / total) * Math.PI * 2;
+      const a0 = angle; const a1 = angle + sweep; angle = a1;
+      const large = sweep > Math.PI ? 1 : 0;
+      const p = (rad, radius) => `${cx + radius * Math.cos(rad)} ${cy + radius * Math.sin(rad)}`;
+      const d = sweep >= Math.PI * 2 - 1e-6
+        ? `M ${p(0, r)} A ${r} ${r} 0 1 1 ${p(Math.PI, r)} A ${r} ${r} 0 1 1 ${p(0, r)} M ${p(0, inner)} A ${inner} ${inner} 0 1 0 ${p(Math.PI, inner)} A ${inner} ${inner} 0 1 0 ${p(0, inner)} Z`
+        : `M ${p(a0, r)} A ${r} ${r} 0 ${large} 1 ${p(a1, r)} L ${p(a1, inner)} A ${inner} ${inner} 0 ${large} 0 ${p(a0, inner)} Z`;
+      return { ...item, d, color: CHART_COLORS[i % CHART_COLORS.length] };
+    });
+    body = (
+      <div style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap", minHeight: size }}>
+        <svg width={size} height={size} role="img" aria-label={autoChartTitle(chart)} style={{ flexShrink: 0 }}>
+          {arcs.map((arc) => <path key={arc.label} d={arc.d} fill={arc.color} stroke="#181818" strokeWidth="2" fillRule="evenodd"
+            onMouseMove={(e) => showTip(e, `${arc.label}: ${formatDataNumber(arc.value)} (${Math.round((arc.value / total) * 1000) / 10}%)`)} onMouseLeave={hideTip} />)}
+          <text x={cx} y={cy - 2} textAnchor="middle" fontSize="15" fontWeight="700" fill="#ececec">{formatDataNumber(total, true)}</text>
+          <text x={cx} y={cy + 14} textAnchor="middle" fontSize="10.5" fill={textColor}>total</text>
+        </svg>
+        <div style={{ display: "grid", gap: 5, fontSize: 12.5, minWidth: 0, flex: 1 }}>
+          {arcs.map((arc) => (
+            <div key={arc.label} style={{ display: "flex", gap: 8, alignItems: "center", color: "#d4d4d4" }}>
+              <span style={{ width: 10, height: 10, borderRadius: 2, background: arc.color, flexShrink: 0 }} />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{arc.label}</span>
+              <span style={{ marginLeft: "auto", color: textColor, fontVariantNumeric: "tabular-nums" }}>{Math.round((arc.value / total) * 1000) / 10}%</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  } else if (chart.type === "bar") {
+    const items = data.labels.slice(0, 25).map((label, i) => ({ label, value: data.values[i] || 0 }));
+    const rowH = 24;
+    const h = Math.max(60, items.length * rowH + 8);
+    const labelW = Math.min(150, Math.max(60, Math.max(...items.map((i) => String(i.label).length), 4) * 7));
+    const valueW = 70;
+    const maxV = Math.max(...items.map((i) => i.value), 0) || 1;
+    const innerW = Math.max(0, width - (h > height + 60 ? 14 : 0));
+    const barSpace = Math.max(40, innerW - labelW - valueW - 8);
+    body = (
+      <div style={{ maxHeight: height + 60, overflowY: "auto", overflowX: "hidden" }}>
+        <svg width={innerW} height={h} role="img" aria-label={autoChartTitle(chart)}>
+          {items.map((item, i) => {
+            const w = Math.max(2, (Math.max(0, item.value) / maxV) * barSpace);
+            const y = i * rowH + 4;
+            return (
+              <g key={item.label + i} onMouseMove={(e) => showTip(e, `${item.label}: ${formatDataNumber(item.value)}`)} onMouseLeave={hideTip}>
+                <rect x="0" y={y - 2} width={innerW} height={rowH} fill="transparent" />
+                <text x={labelW - 8} y={y + 13} textAnchor="end" fontSize="11.5" fill="#c9c9c9">{truncate(item.label, 20)}</text>
+                <rect x={labelW} y={y + 2} width={w} height={rowH - 8} rx="3" fill={CHART_COLORS[0]} />
+                <text x={labelW + w + 6} y={y + 13} fontSize="11.5" fill={textColor} style={{ fontVariantNumeric: "tabular-nums" }}>{formatDataNumber(item.value, true)}</text>
+              </g>
+            );
+          })}
+        </svg>
+        {data.labels.length > 25 && <div style={{ fontSize: 12, color: "#8e8e8e" }}>Showing the first 25 of {data.labels.length}. Use “Top N” to limit.</div>}
+      </div>
+    );
+  } else {
+    // column or line
+    const items = data.labels.map((label, i) => ({ label, value: data.values[i] || 0 }));
+    const pad = { l: 52, r: 12, t: 12, b: items.length > 6 ? 54 : 30 };
+    const plotW = Math.max(40, width - pad.l - pad.r);
+    const plotH = Math.max(40, height - pad.t - pad.b);
+    const maxV = Math.max(...items.map((i) => i.value), 0);
+    const minV = Math.min(...items.map((i) => i.value), 0);
+    const scale = niceScale(maxV - minV || maxV || 1);
+    const top = minV + scale.max;
+    const y = (v) => pad.t + plotH - ((v - minV) / (top - minV || 1)) * plotH;
+    const ticks = [];
+    for (let t = 0; t <= scale.max + 1e-9; t += scale.step) ticks.push(minV + t);
+    const band = plotW / Math.max(1, items.length);
+    const every = Math.max(1, Math.ceil(items.length / Math.max(1, Math.floor(plotW / 46))));
+    const x = (i) => pad.l + band * i + band / 2;
+    body = (
+      <svg width={width} height={height} role="img" aria-label={autoChartTitle(chart)}>
+        {ticks.map((t) => (
+          <g key={t}>
+            <line x1={pad.l} x2={width - pad.r} y1={y(t)} y2={y(t)} stroke={grid} />
+            <text x={pad.l - 6} y={y(t) + 4} textAnchor="end" fontSize="11" fill={textColor}>{formatDataNumber(t, true)}</text>
+          </g>
+        ))}
+        {chart.type === "line" ? (
+          <>
+            <polyline points={items.map((item, i) => `${x(i)},${y(item.value)}`).join(" ")} fill="none" stroke={CHART_COLORS[0]} strokeWidth="2" strokeLinejoin="round" />
+            {items.map((item, i) => (
+              <g key={item.label + i} onMouseMove={(e) => showTip(e, `${item.label}: ${formatDataNumber(item.value)}`)} onMouseLeave={hideTip}>
+                <rect x={x(i) - band / 2} y={pad.t} width={band} height={plotH} fill="transparent" />
+                <circle cx={x(i)} cy={y(item.value)} r="4" fill={CHART_COLORS[0]} stroke="#181818" strokeWidth="2" />
+              </g>
+            ))}
+          </>
+        ) : (
+          items.map((item, i) => {
+            const bw = Math.max(3, Math.min(48, band - 6));
+            const y0 = y(Math.max(0, minV));
+            const y1 = y(item.value);
+            return (
+              <g key={item.label + i} onMouseMove={(e) => showTip(e, `${item.label}: ${formatDataNumber(item.value)}`)} onMouseLeave={hideTip}>
+                <rect x={x(i) - band / 2} y={pad.t} width={band} height={plotH} fill="transparent" />
+                <rect x={x(i) - bw / 2} y={Math.min(y0, y1)} width={bw} height={Math.max(1, Math.abs(y0 - y1))} rx="3" fill={CHART_COLORS[0]} />
+              </g>
+            );
+          })
+        )}
+        {items.map((item, i) => (i % every === 0 ? (
+          <text key={`l${i}`} x={x(i)} y={height - pad.b + 14} fontSize="11" fill={textColor}
+            textAnchor={items.length > 6 ? "end" : "middle"} transform={items.length > 6 ? `rotate(-35 ${x(i)} ${height - pad.b + 14})` : undefined}>
+            {truncate(item.label, 14)}
+          </text>
+        ) : null))}
+      </svg>
+    );
+  }
+
+  return (
+    <div ref={ref} style={{ position: "relative", width: "100%" }}>
+      {body}
+      {tip && (
+        <div style={{ position: "absolute", left: Math.min(tip.x + 12, width - 180), top: Math.max(0, tip.y - 30), pointerEvents: "none", background: "#0d0d0d", border: "1px solid #3a3a3a", color: "#f2f2f2", fontSize: 12, padding: "5px 8px", borderRadius: 6, whiteSpace: "nowrap", zIndex: 5 }}>
+          {tip.text}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const CHART_TYPE_OPTIONS = [
+  ["kpi", "KPI number"], ["bar", "Bar (horizontal)"], ["column", "Column"], ["line", "Line (trend)"], ["pie", "Donut / share"], ["scatter", "Scatter"], ["table", "Table"],
+];
+
+function DashboardBuilder({ tables = [], dashboard, onChange, readOnly = false, isPhone = false }) {
+  const tools = dataTools();
+  const tablesKey = JSON.stringify(tables);
+  const parsed = useMemo(() => (tools ? tables.map((table) => tools.tableFromCsv(table)) : []), [tablesKey]);
+  const d = dashboard && typeof dashboard === "object" ? { title: dashboard.title || "", charts: Array.isArray(dashboard.charts) ? dashboard.charts : [], insights: dashboard.insights || "" } : { title: "", charts: [], insights: "" };
+  const [editingId, setEditingId] = useState(null);
+  const [dataView, setDataView] = useState("");
+  const update = (changes) => onChange({ ...d, ...changes });
+  const setChart = (chartId, changes) => update({ charts: d.charts.map((chart) => (chart.id === chartId ? { ...chart, ...changes } : chart)) });
+  const addChart = (type) => {
+    const table = parsed[0];
+    if (!table) return;
+    const numbers = table.columns.filter((c) => c.type !== "TEXT" && !/(^id$|_id$|^id_)/i.test(c.name));
+    const distinct = (name) => new Set(table.rows.map((row) => row[table.columns.findIndex((c) => c.name === name)])).size;
+    const dateColumn = table.columns.find((c) => c.type === "TEXT" && table.rows.slice(0, 5).every((row) => /^\d{4}-\d{2}/.test(String(row[table.columns.indexOf(c)] ?? ""))));
+    // A good category: text with a handful of values (region, department), not an id or a date.
+    const textColumns = table.columns.filter((c) => c.type === "TEXT" && c !== dateColumn);
+    const text = textColumns.find((c) => { const n = distinct(c.name); return n >= 2 && n <= 12; }) || textColumns.find((c) => distinct(c.name) <= 30) || textColumns[0];
+    const lineX = dateColumn || text;
+    const chartId = `chart-${Date.now().toString(36)}`;
+    const chart = {
+      id: chartId, type, title: "", table: table.name,
+      x: type === "scatter" ? (numbers[0]?.name || "") : type === "line" ? (lineX?.name || table.columns[0]?.name || "") : (text?.name || table.columns[0]?.name || ""),
+      y: type === "scatter" ? (numbers[1]?.name || numbers[0]?.name || "") : (numbers[numbers.length - 1]?.name || ""),
+      agg: "sum", group: type === "line" && dateColumn ? "month" : "none", filterField: "", filterOp: "=", filterValue: "", sort: type === "line" ? "label" : type === "kpi" || type === "table" ? "none" : "value-desc", limit: 0,
+    };
+    update({ charts: [...d.charts, chart] });
+    setEditingId(chartId);
+  };
+  const tableOf = (chart) => parsed.find((t) => t.name === chart.table) || parsed[0];
+  const field = { background: "#111", border: "1px solid #2e2e2e", borderRadius: 6, color: "#ececec", padding: "6px 8px", fontSize: 12.5, fontFamily: "inherit", width: "100%", boxSizing: "border-box" };
+  const label = { display: "block", fontSize: 11.5, color: "#8e8e8e", marginBottom: 4 };
+  const smallButton = { background: "transparent", border: "1px solid #333", color: "#d4d4d4", borderRadius: 6, padding: "3px 8px", fontSize: 12, cursor: "pointer", fontFamily: "inherit" };
+
+  return (
+    <div style={{ height: "100%", overflowY: "auto", background: "#131313", padding: isPhone ? 12 : 18, boxSizing: "border-box", colorScheme: "dark" }}>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 14 }}>
+        {readOnly
+          ? <h2 style={{ margin: 0, fontSize: 20, color: "#f2f2f2" }}>{d.title || "Untitled dashboard"}</h2>
+          : <input value={d.title} onChange={(e) => update({ title: e.target.value })} placeholder="Dashboard title" aria-label="Dashboard title"
+              style={{ ...field, fontSize: 17, fontWeight: 600, padding: "8px 10px", flex: "1 1 260px", width: "auto" }} />}
+        <select value={dataView} onChange={(e) => setDataView(e.target.value)} aria-label="View a data table" style={{ ...field, width: "auto" }}>
+          <option value="">View data…</option>
+          {parsed.map((t) => <option key={t.name} value={t.name}>{t.name} ({t.rows.length} rows)</option>)}
+        </select>
+      </div>
+      {dataView && (() => {
+        const t = parsed.find((item) => item.name === dataView);
+        return t ? (
+          <div style={{ border: "1px solid #262626", borderRadius: 10, padding: 12, background: "#181818", marginBottom: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+              <b style={{ color: "#ececec", fontSize: 13.5 }}>{t.name}</b>
+              <button type="button" onClick={() => setDataView("")} style={smallButton}>Hide</button>
+            </div>
+            <DataGrid columns={t.columns.map((c) => c.name)} rows={t.rows.slice(0, 200)} total={t.rows.length} maxHeight={260} />
+          </div>
+        ) : null;
+      })()}
+
+      {!readOnly && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 14 }}>
+          <span style={{ fontSize: 13, color: "#a3a3a3", marginRight: 4 }}>Add:</span>
+          {CHART_TYPE_OPTIONS.map(([type, text]) => (
+            <button type="button" key={type} onClick={() => addChart(type)} style={{ ...smallButton, padding: "5px 10px", fontSize: 12.5 }}>+ {text}</button>
+          ))}
+        </div>
+      )}
+
+      {!d.charts.length && (
+        <div style={{ border: "1px dashed #333", borderRadius: 12, padding: "28px 20px", textAlign: "center", color: "#8e8e8e", fontSize: 14, marginBottom: 14 }}>
+          {readOnly ? "No charts in this dashboard." : "Add a chart to start. Pick a table, a category field and a value, like in Tableau's Rows and Columns."}
+        </div>
+      )}
+
+      <div style={{ display: "grid", gridTemplateColumns: isPhone ? "1fr" : "repeat(auto-fill, minmax(380px, 1fr))", gap: 14, marginBottom: 16 }}>
+        {d.charts.map((chart, index) => {
+          const editing = !readOnly && editingId === chart.id;
+          const table = tableOf(chart);
+          const columns = table ? table.columns : [];
+          const numberColumns = columns.filter((c) => c.type !== "TEXT");
+          const looksLikeDate = table && table.rows.slice(0, 5).some((row) => /^\d{4}-\d{2}/.test(String(row[columns.findIndex((c) => c.name === chart.x)] ?? "")));
+          return (
+            <div key={chart.id} style={{ gridColumn: editing && !isPhone ? "1 / -1" : "auto", border: `1px solid ${editing ? "#e8873a" : "#262626"}`, borderRadius: 12, background: "#181818", padding: 14, minWidth: 0 }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginBottom: 10 }}>
+                <div style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, color: "#ececec" }}>{chart.title || autoChartTitle(chart)}</div>
+                {!readOnly && (
+                  <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+                    <button type="button" onClick={() => setEditingId(editing ? null : chart.id)} style={{ ...smallButton, color: editing ? "#e8873a" : "#d4d4d4" }}>{editing ? "Done" : "Edit"}</button>
+                    <button type="button" disabled={index === 0} onClick={() => { const list = [...d.charts]; [list[index - 1], list[index]] = [list[index], list[index - 1]]; update({ charts: list }); }} aria-label="Move earlier" title="Move earlier" style={smallButton}>↑</button>
+                    <button type="button" onClick={() => { const copy = { ...chart, id: `chart-${Date.now().toString(36)}` }; const list = [...d.charts]; list.splice(index + 1, 0, copy); update({ charts: list }); }} title="Duplicate" style={smallButton}>Copy</button>
+                    <button type="button" onClick={() => { if (window.confirm("Delete this chart?")) update({ charts: d.charts.filter((c) => c.id !== chart.id) }); }} aria-label="Delete chart" title="Delete" style={{ ...smallButton, color: "#ff8a8a" }}>✕</button>
+                  </div>
+                )}
+              </div>
+              <div style={{ display: editing && !isPhone ? "grid" : "block", gridTemplateColumns: "minmax(0,1fr) 300px", gap: 16 }}>
+                <ChartView chart={chart} tables={parsed} />
+                {editing && (
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, alignContent: "start", marginTop: isPhone ? 12 : 0 }}>
+                    <div style={{ gridColumn: "1 / -1" }}>
+                      <label style={label}>Title</label>
+                      <input value={chart.title} onChange={(e) => setChart(chart.id, { title: e.target.value })} placeholder={autoChartTitle(chart)} style={field} />
+                    </div>
+                    <div>
+                      <label style={label}>Chart</label>
+                      <select value={chart.type} onChange={(e) => setChart(chart.id, { type: e.target.value })} style={field}>
+                        {CHART_TYPE_OPTIONS.map(([type, text]) => <option key={type} value={type}>{text}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label style={label}>Table</label>
+                      <select value={chart.table} onChange={(e) => setChart(chart.id, { table: e.target.value })} style={field}>
+                        {parsed.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+                      </select>
+                    </div>
+                    {chart.type !== "kpi" && chart.type !== "table" && (
+                      <div>
+                        <label style={label}>{chart.type === "scatter" ? "X axis (number)" : "Category / dimension"}</label>
+                        <select value={chart.x} onChange={(e) => setChart(chart.id, { x: e.target.value })} style={field}>
+                          <option value="">Choose…</option>
+                          {(chart.type === "scatter" ? numberColumns : columns).map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                        </select>
+                      </div>
+                    )}
+                    {chart.type !== "table" && (
+                      <div>
+                        <label style={label}>{chart.type === "scatter" ? "Y axis (number)" : "Value / measure"}</label>
+                        <select value={chart.y} onChange={(e) => setChart(chart.id, { y: e.target.value })} style={field}>
+                          <option value="">Choose…</option>
+                          {(chart.agg === "count" || chart.agg === "distinct" ? columns : numberColumns).map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                        </select>
+                      </div>
+                    )}
+                    {chart.type !== "scatter" && chart.type !== "table" && (
+                      <div>
+                        <label style={label}>Aggregate</label>
+                        <select value={chart.agg} onChange={(e) => setChart(chart.id, { agg: e.target.value })} style={field}>
+                          {Object.entries(AGG_LABELS).map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+                        </select>
+                      </div>
+                    )}
+                    {chart.type !== "scatter" && chart.type !== "table" && chart.type !== "kpi" && (
+                      <>
+                        {looksLikeDate && (
+                          <div>
+                            <label style={label}>Group dates by</label>
+                            <select value={chart.group} onChange={(e) => setChart(chart.id, { group: e.target.value })} style={field}>
+                              <option value="none">Exact value</option><option value="month">Month</option><option value="year">Year</option>
+                            </select>
+                          </div>
+                        )}
+                        <div>
+                          <label style={label}>Sort</label>
+                          <select value={chart.sort} onChange={(e) => setChart(chart.id, { sort: e.target.value })} style={field}>
+                            <option value="none">Data order</option><option value="value-desc">Highest first</option><option value="value-asc">Lowest first</option><option value="label">By label (A→Z)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label style={label}>Top N (0 = all)</label>
+                          <input type="number" min="0" max="100" value={chart.limit} onChange={(e) => setChart(chart.id, { limit: Number(e.target.value) || 0 })} style={field} />
+                        </div>
+                      </>
+                    )}
+                    {chart.type === "table" && (
+                      <div>
+                        <label style={label}>Rows to show</label>
+                        <input type="number" min="0" max="100" value={chart.limit} onChange={(e) => setChart(chart.id, { limit: Number(e.target.value) || 0 })} style={field} />
+                      </div>
+                    )}
+                    <div style={{ gridColumn: "1 / -1", borderTop: "1px solid #262626", paddingTop: 8, marginTop: 2 }}>
+                      <label style={label}>Filter (optional)</label>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 74px 1fr", gap: 6 }}>
+                        <select value={chart.filterField} onChange={(e) => setChart(chart.id, { filterField: e.target.value })} style={field} aria-label="Filter field">
+                          <option value="">No filter</option>
+                          {columns.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                        </select>
+                        <select value={chart.filterOp} onChange={(e) => setChart(chart.id, { filterOp: e.target.value })} style={field} aria-label="Filter condition">
+                          {["=", "!=", ">", "<", ">=", "<=", "contains"].map((op) => <option key={op} value={op}>{op}</option>)}
+                        </select>
+                        <input value={chart.filterValue} onChange={(e) => setChart(chart.id, { filterValue: e.target.value })} placeholder="value" style={field} aria-label="Filter value" />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div style={{ border: "1px solid #262626", borderRadius: 12, background: "#181818", padding: 14 }}>
+        <div style={{ fontSize: 14, fontWeight: 600, color: "#ececec", marginBottom: 8 }}>Insights</div>
+        {readOnly
+          ? <div style={{ whiteSpace: "pre-wrap", color: d.insights ? "#d4d4d4" : "#6e6e6e", fontSize: 14, lineHeight: 1.65 }}>{d.insights || "No insights written."}</div>
+          : <textarea value={d.insights} onChange={(e) => update({ insights: e.target.value })} rows={5} placeholder={"What does the data show? e.g.\n• West brings in the most revenue…\n• Recommendation: …"}
+              style={{ ...field, fontSize: 14, lineHeight: 1.6, padding: "10px 12px", resize: "vertical" }} />}
+      </div>
+    </div>
+  );
+}
+
+// ── Editing data tables (admin question editor, IDE) ─────────────────────────
+function readCsvFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!file) { reject(new Error("No file")); return; }
+    if (file.size > 400000) { reject(new Error("The CSV file is too large (max 400 KB).")); return; }
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Could not read the file."));
+    reader.readAsText(file);
+  });
+}
+function tableNameFromFile(name) {
+  let clean = String(name || "data").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase();
+  if (!clean) clean = "data";
+  if (/^[0-9]/.test(clean)) clean = `t_${clean}`;
+  return clean.slice(0, 40);
+}
+
+function DataTablesEditor({ tables, onChange, light = false }) {
+  const tools = dataTools();
+  const [open, setOpen] = useState(0);
+  const [error, setError] = useState("");
+  const inputStyle = light
+    ? { background: "#fff", border: "1px solid #d1d5db", color: "#111827" }
+    : { background: "#111", border: "1px solid #2e2e2e", color: "#ececec" };
+  const setTable = (index, changes) => onChange(tables.map((t, i) => (i === index ? { ...t, ...changes } : t)));
+  const addFromFile = async (file) => {
+    setError("");
+    try {
+      const csv = await readCsvFile(file);
+      let name = tableNameFromFile(file.name);
+      while (tables.some((t) => t.name.toLowerCase() === name.toLowerCase())) name = `${name}_2`;
+      onChange([...tables, { name, csv }]);
+      setOpen(tables.length);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+  return (
+    <div style={{ display: "grid", gap: 10 }}>
+      {tables.map((table, index) => {
+        const parsed = tools ? tools.tableFromCsv(table) : { columns: [], rows: [] };
+        const nameOk = tools ? tools.TABLE_NAME_PATTERN.test(table.name) : true;
+        return (
+          <div key={index} style={{ border: `1px solid ${light ? "#e5e7eb" : "#2a2a2a"}`, borderRadius: 10, padding: 12 }}>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <input value={table.name} onChange={(e) => setTable(index, { name: e.target.value.replace(/\s+/g, "_") })} aria-label="Table name" placeholder="table_name"
+                style={{ ...inputStyle, borderRadius: 6, padding: "6px 9px", fontFamily: DATA_MONO, fontSize: 13, width: 200, borderColor: nameOk ? inputStyle.border.split(" ").pop() : "#e5575f" }} />
+              <span style={{ fontSize: 12.5, color: light ? "#6b7280" : "#8e8e8e" }}>{parsed.rows.length} rows · {parsed.columns.map((c) => `${c.name} (${c.type.toLowerCase()})`).join(", ")}</span>
+              <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+                <button type="button" onClick={() => setOpen(open === index ? -1 : index)} style={{ ...inputStyle, borderRadius: 6, padding: "4px 10px", fontSize: 12.5, cursor: "pointer" }}>{open === index ? "Hide CSV" : "Edit CSV"}</button>
+                <button type="button" onClick={() => onChange(tables.filter((_, i) => i !== index))} aria-label={`Remove table ${table.name}`} style={{ ...inputStyle, borderRadius: 6, padding: "4px 10px", fontSize: 12.5, cursor: "pointer", color: "#e5575f" }}>Remove</button>
+              </div>
+            </div>
+            {!nameOk && <div style={{ color: "#e5575f", fontSize: 12, marginTop: 6 }}>Use letters, numbers and _ only, starting with a letter.</div>}
+            {open === index && (
+              <textarea value={table.csv} onChange={(e) => setTable(index, { csv: e.target.value })} rows={10} spellCheck={false} aria-label={`CSV data for ${table.name}`}
+                style={{ ...inputStyle, width: "100%", boxSizing: "border-box", marginTop: 10, borderRadius: 6, padding: "8px 10px", fontFamily: DATA_MONO, fontSize: 12, lineHeight: 1.5, resize: "vertical" }} />
+            )}
+          </div>
+        );
+      })}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <label style={{ ...inputStyle, borderRadius: 6, padding: "6px 12px", fontSize: 13, cursor: "pointer" }}>
+          Upload CSV file…
+          <input type="file" accept=".csv,text/csv" style={{ display: "none" }} onChange={(e) => { addFromFile(e.target.files?.[0]); e.target.value = ""; }} />
+        </label>
+        <button type="button" onClick={() => { onChange([...tables, { name: `table_${tables.length + 1}`, csv: "id,name,value\n1,Example,10\n" }]); setOpen(tables.length); }}
+          style={{ ...inputStyle, borderRadius: 6, padding: "6px 12px", fontSize: 13, cursor: "pointer" }}>+ Empty table</button>
+        {error && <span role="alert" style={{ color: "#e5575f", fontSize: 13 }}>{error}</span>}
+      </div>
+    </div>
+  );
+}
+
+// ── Admin: data analytics question editor ────────────────────────────────────
+function DataQuestionModal({ open, problem, initialType = "sql", onClose, onSaved, api, isPhone }) {
+  const presets = dataPresets();
+  const blank = (type) => {
+    const dataset = presets.datasets[0];
+    return {
+      type, title: "", statement: "", difficulty: "Medium", marks: type === "sql" ? "10" : "20", category: "Data Analytics",
+      tables: dataset ? dataset.tables.map((t) => ({ ...t })) : [],
+      sqlSolution: "", sqlStarter: "", sqlOrderMatters: false, rubric: "",
+    };
+  };
+  const [form, setForm] = useState(() => blank(initialType));
+  const [tab, setTab] = useState("details");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [solutionRun, setSolutionRun] = useState(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setTab("details");
+    setError("");
+    setSolutionRun(null);
+    if (problem) {
+      setForm({
+        type: problem.type,
+        title: problem.title || "",
+        statement: problem.statement || problem.description || "",
+        difficulty: problem.difficulty || "Medium",
+        marks: String(problem.marks || 20),
+        category: (problem.tags || []).find((tag) => !["SQL", "Excel", "Dashboard", "Custom"].includes(tag)) || "Data Analytics",
+        tables: (problem.dataTables || []).map((t) => ({ name: t.name, csv: t.csv })),
+        sqlSolution: problem.sqlSolution || "",
+        sqlStarter: problem.sqlStarter || "",
+        sqlOrderMatters: Boolean(problem.sqlOrderMatters),
+        rubric: problem.rubric || "",
+      });
+    } else {
+      setForm(blank(initialType));
+    }
+  }, [open, problem, initialType]);
+
+  if (!open) return null;
+  const update = (changes) => setForm((prev) => ({ ...prev, ...changes }));
+  const info = DATA_TYPE_INFO[form.type];
+
+  const applyPreset = (id) => {
+    const preset = presets.questions.find((item) => item.id === id);
+    if (!preset) return;
+    if ((form.title || form.statement) && !window.confirm(`Replace what you have written with "${preset.title}"?`)) return;
+    setForm({
+      type: preset.type, title: preset.title, statement: preset.statement, difficulty: preset.difficulty, marks: String(preset.marks), category: "Data Analytics",
+      tables: preset.tables.map((t) => ({ ...t })), sqlSolution: preset.sqlSolution || "", sqlStarter: preset.sqlStarter || "", sqlOrderMatters: Boolean(preset.sqlOrderMatters), rubric: preset.rubric || "",
+    });
+    setSolutionRun(null);
+    setError("");
+  };
+  const useDataset = (id) => {
+    const dataset = presets.datasets.find((item) => item.id === id);
+    if (dataset && (!form.tables.length || window.confirm(`Replace the current tables with "${dataset.label}"?`))) update({ tables: dataset.tables.map((t) => ({ ...t })) });
+  };
+
+  const runSolution = async () => {
+    setBusy("run");
+    setError("");
+    try {
+      const data = await api("/api/problems/data/run", { method: "POST", body: JSON.stringify({ tables: form.tables, query: form.sqlSolution }) });
+      setSolutionRun(data);
+    } catch (err) {
+      setSolutionRun({ error: err.message });
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const save = async () => {
+    const title = form.title.trim();
+    const statement = form.statement.trim();
+    if (!title || !statement) { setError("Enter a title and the scenario."); setTab("details"); return; }
+    if (!form.tables.length) { setError("Add at least one data table."); setTab("data"); return; }
+    if (form.type === "sql" && !form.sqlSolution.trim()) { setError("Write the correct query (students' results are compared with it)."); setTab("answer"); return; }
+    const marks = Number(form.marks);
+    if (!Number.isFinite(marks) || marks <= 0) { setError("Marks must be a positive number."); setTab("details"); return; }
+    setBusy("save");
+    setError("");
+    try {
+      const targetId = problem ? (problem.dbId || problem.id) : null;
+      const data = await api(targetId ? `/api/problems/${targetId}` : "/api/problems", {
+        method: targetId ? "PUT" : "POST",
+        body: JSON.stringify({
+          type: form.type, title, statement, difficulty: form.difficulty, marks,
+          tags: [form.category || "Data Analytics", info.label].filter((tag, i, all) => all.indexOf(tag) === i),
+          dataTables: form.tables, sqlSolution: form.sqlSolution, sqlStarter: form.sqlStarter, sqlOrderMatters: form.sqlOrderMatters, rubric: form.rubric,
+          acceptance: info.label,
+        }),
+      });
+      onSaved && onSaved(data.problem, Boolean(targetId));
+    } catch (err) {
+      setError(err.message || "Could not save the question.");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const input = { width: "100%", boxSizing: "border-box", background: "#111", border: "1px solid #2e2e2e", borderRadius: 8, padding: "10px 12px", color: "#ececec", fontFamily: "inherit", fontSize: 14, outline: "none" };
+  const labelStyle = { display: "block", fontSize: 12.5, color: "#a3a3a3", marginBottom: 6 };
+  const button = (kind = "default", disabled = false) => ({
+    background: kind === "primary" ? "#e8873a" : "transparent", border: `1px solid ${kind === "primary" ? "#e8873a" : "#3a3a3a"}`, color: kind === "primary" ? "#1a1009" : "#e0e0e0",
+    borderRadius: 8, padding: "8px 14px", fontFamily: "inherit", fontSize: 13.5, fontWeight: 600, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.6 : 1, whiteSpace: "nowrap",
+  });
+  const tabButton = (id, text) => (
+    <button type="button" key={id} onClick={() => setTab(id)} style={{ background: "none", border: "none", borderBottom: `2px solid ${tab === id ? "#e8873a" : "transparent"}`, color: tab === id ? "#f2f2f2" : "#8e8e8e", padding: "12px 2px 10px", fontFamily: "inherit", fontSize: 14, fontWeight: tab === id ? 600 : 400, cursor: "pointer" }}>{text}</button>
+  );
+
+  return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 1300, background: "rgba(5,5,10,0.78)", display: "flex", justifyContent: "center", padding: isPhone ? 0 : 20 }} onClick={() => { if (!busy) onClose(); }}>
+      <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={problem ? "Edit data analytics question" : "New data analytics question"}
+        style={{ width: "min(1240px, 100%)", colorScheme: "dark", background: "#161616", color: "#ececec", border: "1px solid #2a2a2a", borderRadius: isPhone ? 0 : 14, display: "flex", flexDirection: "column", overflow: "hidden", fontFamily: "'IBM Plex Sans','Outfit',system-ui,sans-serif" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "14px 18px", borderBottom: "1px solid #262626", flexWrap: "wrap" }}>
+          <div style={{ fontSize: 17, fontWeight: 700 }}>{problem ? "Edit data analytics question" : "New data analytics question"}</div>
+          <span style={{ fontSize: 12.5, color: "#8e8e8e" }}>{form.type === "sql" ? "Checked automatically against your correct query" : "Marked by an admin (no AI)"}</span>
+          <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+            {!problem && (
+              <select value="" onChange={(e) => applyPreset(e.target.value)} aria-label="Start from a ready-made question" style={{ ...input, width: "auto", padding: "8px 10px", fontSize: 13 }}>
+                <option value="">Start from a ready-made question…</option>
+                {presets.questions.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+              </select>
+            )}
+            <button type="button" onClick={onClose} disabled={Boolean(busy)} aria-label="Close" style={{ ...button(), padding: "7px 11px" }}>✕</button>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 22, padding: "0 18px", borderBottom: "1px solid #262626", overflowX: "auto", flexShrink: 0 }}>
+          {tabButton("details", "1. Scenario")}
+          {tabButton("data", `2. Data (${form.tables.length} table${form.tables.length === 1 ? "" : "s"})`)}
+          {tabButton("answer", form.type === "sql" ? "3. Correct query" : "3. Marking guide")}
+        </div>
+
+        <div style={{ flex: 1, minHeight: 0, overflow: tab === "answer" && form.type === "sql" ? "hidden" : "auto" }}>
+          {tab === "details" && (
+            <div style={{ padding: 20, display: "grid", gap: 16, maxWidth: 860 }}>
+              <div>
+                <label style={labelStyle}>Question type</label>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {Object.entries(DATA_TYPE_INFO).map(([type, item]) => (
+                    <button type="button" key={type} disabled={Boolean(problem)} onClick={() => update({ type, marks: form.marks === "10" || form.marks === "20" ? (type === "sql" ? "10" : "20") : form.marks })}
+                      style={{ ...button(form.type === type ? "primary" : "default", Boolean(problem) && form.type !== type), flex: "1 1 180px" }}>
+                      {item.icon} {item.label}{type === "sql" ? " (auto-checked)" : " (admin marks)"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label style={labelStyle} htmlFor="dataq-title">Title</label>
+                <input id="dataq-title" value={form.title} onChange={(e) => update({ title: e.target.value })} placeholder="Top 5 Products by Revenue" style={input} />
+              </div>
+              <div>
+                <label style={labelStyle} htmlFor="dataq-statement">Scenario and tasks (students see this; **bold** and `code` work)</label>
+                <textarea id="dataq-statement" value={form.statement} onChange={(e) => update({ statement: e.target.value })} rows={12} style={{ ...input, fontFamily: DATA_MONO, fontSize: 13, lineHeight: 1.6, resize: "vertical" }}
+                  placeholder={"**Scenario:** ...\n\n1. ...\n2. ..."} />
+                {form.type === "sql" && <div style={{ fontSize: 12, color: "#6e6e6e", marginTop: 6 }}>Say exactly which columns to return and in what order the rows should be, so a correct answer matches.</div>}
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: isPhone ? "1fr" : "repeat(3, minmax(0,1fr))", gap: 12 }}>
+                <div>
+                  <label style={labelStyle}>Difficulty</label>
+                  <select value={form.difficulty} onChange={(e) => update({ difficulty: e.target.value })} style={input}>
+                    {["Easy", "Medium", "Hard"].map((level) => <option key={level}>{level}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label style={labelStyle}>Marks</label>
+                  <input type="number" min="1" value={form.marks} onChange={(e) => update({ marks: e.target.value })} style={input} />
+                </div>
+                <div>
+                  <label style={labelStyle}>Category</label>
+                  <input value={form.category} onChange={(e) => update({ category: e.target.value })} style={input} />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === "data" && (
+            <div style={{ padding: 20, display: "grid", gap: 14 }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <span style={{ fontSize: 13, color: "#a3a3a3" }}>Use a sample dataset:</span>
+                {presets.datasets.map((dataset) => <button type="button" key={dataset.id} onClick={() => useDataset(dataset.id)} style={button()}>{dataset.label}</button>)}
+              </div>
+              <div style={{ fontSize: 12.5, color: "#8e8e8e" }}>
+                {form.type === "sql" ? "Each table becomes a SQL table." : form.type === "excel" ? "Each table becomes a sheet in the student's workbook (header in row 1)." : "Students build charts from these tables."} The first row of the CSV is the header. Columns that are all numbers become number columns.
+              </div>
+              <DataTablesEditor tables={form.tables} onChange={(tables) => update({ tables })} />
+            </div>
+          )}
+
+          {tab === "answer" && form.type === "sql" && (
+            <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
+              <div style={{ padding: "10px 16px", borderBottom: "1px solid #222", display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", fontSize: 13 }}>
+                <label style={{ display: "inline-flex", gap: 8, alignItems: "center", color: "#d4d4d4", cursor: "pointer" }}>
+                  <input type="checkbox" checked={form.sqlOrderMatters} onChange={(e) => update({ sqlOrderMatters: e.target.checked })} />
+                  Row order must match (the question asks for ORDER BY)
+                </label>
+                <button type="button" onClick={runSolution} disabled={busy === "run"} style={button("default", busy === "run")}>{busy === "run" ? "Running…" : "Check it runs on the server"}</button>
+                {solutionRun && (solutionRun.error
+                  ? <span role="alert" style={{ color: "#ff8a8a" }}>Error: {solutionRun.error}</span>
+                  : <span style={{ color: "#4cb782" }}>Runs · {solutionRun.result ? `${solutionRun.result.rowCount} rows, ${solutionRun.result.columns.length} columns` : "no table returned"}</span>)}
+              </div>
+              <div style={{ flex: 1, minHeight: 0 }}>
+                <SqlWorkbench tables={form.tables} query={form.sqlSolution} onChange={(sqlSolution) => update({ sqlSolution })} isPhone={isPhone} />
+              </div>
+              <div style={{ padding: "10px 16px", borderTop: "1px solid #222" }}>
+                <label style={labelStyle}>Starter query students see (optional)</label>
+                <textarea value={form.sqlStarter} onChange={(e) => update({ sqlStarter: e.target.value })} rows={3} spellCheck={false} placeholder={`SELECT *\nFROM ${firstTableName(form.tables)}\nLIMIT 10;`}
+                  style={{ ...input, fontFamily: DATA_MONO, fontSize: 12.5 }} />
+              </div>
+            </div>
+          )}
+
+          {tab === "answer" && form.type !== "sql" && (
+            <div style={{ padding: 20, display: "grid", gap: 12, maxWidth: 860 }}>
+              <label style={labelStyle} htmlFor="dataq-rubric">Marking guide — only admins see this, next to each student's answer</label>
+              <textarea id="dataq-rubric" value={form.rubric} onChange={(e) => update({ rubric: e.target.value })} rows={10}
+                placeholder={"- Required formulas used for every row (8 marks)\n- Summary block correct (6 marks)\n- ..."} style={{ ...input, lineHeight: 1.6, resize: "vertical" }} />
+              <div style={{ fontSize: 12.5, color: "#8e8e8e", lineHeight: 1.6 }}>
+                Students' {form.type === "excel" ? "workbooks" : "dashboards"} get 0 marks with “Pending review” until you mark them: practice answers in <b>Practice reviews</b>, test answers in the student's test report.
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: "flex", gap: 10, alignItems: "center", padding: "12px 18px", borderTop: "1px solid #262626", flexWrap: "wrap" }}>
+          {error ? <span role="alert" style={{ color: "#ff8a8a", fontSize: 13.5 }}>{error}</span> : <span style={{ color: "#8e8e8e", fontSize: 12.5 }}>{info.icon} {info.label} question</span>}
+          <button type="button" onClick={save} disabled={Boolean(busy)} style={{ ...button("primary", Boolean(busy)), marginLeft: "auto" }}>{busy === "save" ? "Saving…" : problem ? "Save changes" : "Save question"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Viewing a student's data answer (reports, reviews) ──────────────────────
+function DataAnswerViewer({ open, title, type, answer, tables = [], rubric = "", statement = "", sideExtra = null, onClose, isPhone }) {
+  const [showTask, setShowTask] = useState(false);
+  if (!open) return null;
+  return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 1300, background: "rgba(5,5,10,0.78)", display: "flex", padding: isPhone ? 0 : 20 }} onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={title}
+        style={{ flex: 1, background: "#161616", color: "#ececec", border: "1px solid #2a2a2a", borderRadius: isPhone ? 0 : 14, display: "flex", flexDirection: "column", overflow: "hidden", fontFamily: "'IBM Plex Sans','Outfit',system-ui,sans-serif" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid #262626" }}>
+          <span style={{ fontSize: 11, fontWeight: 700, color: DATA_TYPE_INFO[type]?.color || "#a3a3a3" }}>{DATA_TYPE_INFO[type]?.badge}</span>
+          <div style={{ fontWeight: 700, fontSize: 15.5, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</div>
+          <button type="button" onClick={onClose} style={{ marginLeft: "auto", background: "transparent", border: "1px solid #3a3a3a", color: "#e0e0e0", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontFamily: "inherit" }}>Close</button>
+        </div>
+        <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: isPhone ? "1fr" : "minmax(0,1fr) 340px" }}>
+          <div style={{ minHeight: isPhone ? 480 : 0, minWidth: 0 }}>
+            {!answer ? <div style={{ padding: 24, color: "#8e8e8e" }}>No answer was submitted.</div>
+              : type === "sql" ? <SqlWorkbench tables={tables} query={answer.query || ""} onChange={() => {}} readOnly autoRun isPhone={isPhone} />
+              : type === "excel" ? <SpreadsheetEditor workbook={answer.workbook} onChange={() => {}} readOnly isPhone={isPhone} />
+              : <DashboardBuilder tables={tables} dashboard={answer.dashboard} onChange={() => {}} readOnly isPhone={isPhone} />}
+          </div>
+          <div style={{ borderLeft: isPhone ? "none" : "1px solid #262626", borderTop: isPhone ? "1px solid #262626" : "none", overflowY: "auto", padding: 16, display: "grid", gap: 14, alignContent: "start" }}>
+            {sideExtra}
+            {rubric && (
+              <div>
+                <div style={{ fontSize: 12, letterSpacing: "0.06em", textTransform: "uppercase", color: "#8e8e8e", fontWeight: 600, marginBottom: 6 }}>Marking guide</div>
+                <div style={{ whiteSpace: "pre-wrap", fontSize: 13, lineHeight: 1.6, color: "#d4d4d4" }}>{rubric}</div>
+              </div>
+            )}
+            {statement && (
+              <div>
+                <button type="button" onClick={() => setShowTask((v) => !v)} style={{ background: "none", border: "none", padding: 0, color: "#a3a3a3", cursor: "pointer", fontSize: 12.5, fontFamily: "inherit" }}>{showTask ? "▾ Hide the question" : "▸ Show the question"}</button>
+                {showTask && <div className="dv-ws-body" style={{ fontSize: 13, marginTop: 8, color: "#c9c9c9", lineHeight: 1.6 }} dangerouslySetInnerHTML={{ __html: webStatementHtml(statement) }} />}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Marks + feedback form used next to an answer.
+function MarkAnswerForm({ maxMarks, initialMarks = "", initialFeedback = "", onSave, saveLabel = "Save marks" }) {
+  const [marks, setMarks] = useState(String(initialMarks ?? ""));
+  const [feedback, setFeedback] = useState(initialFeedback || "");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  const save = async () => {
+    const value = Number(marks);
+    if (marks === "" || !Number.isFinite(value) || value < 0 || value > maxMarks) { setMessage(`Enter marks from 0 to ${maxMarks}.`); return; }
+    setSaving(true);
+    setMessage("");
+    try {
+      await onSave(value, feedback.trim());
+      setMessage("Saved");
+    } catch (err) {
+      setMessage(err.message || "Could not save.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div style={{ border: "1px solid #2e2e2e", borderRadius: 10, padding: 12, background: "#1a1a1a", display: "grid", gap: 8 }}>
+      <div style={{ fontSize: 13, fontWeight: 600, color: "#ececec" }}>Your marks</div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <input type="number" min="0" max={maxMarks} step="0.5" value={marks} onChange={(e) => { setMarks(e.target.value); setMessage(""); }} aria-label="Marks"
+          style={{ width: 90, background: "#111", border: "1px solid #333", borderRadius: 6, color: "#f2f2f2", padding: "7px 9px", fontSize: 14 }} />
+        <span style={{ color: "#a3a3a3", fontSize: 13.5 }}>/ {maxMarks}</span>
+      </div>
+      <textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={4} placeholder="Feedback for the student (optional)" aria-label="Feedback"
+        style={{ background: "#111", border: "1px solid #333", borderRadius: 6, color: "#ececec", padding: "8px 10px", fontSize: 13, fontFamily: "inherit", resize: "vertical" }} />
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <button type="button" onClick={save} disabled={saving} style={{ background: "#e8873a", border: "1px solid #e8873a", color: "#1a1009", borderRadius: 7, padding: "7px 14px", fontWeight: 600, fontSize: 13, cursor: saving ? "wait" : "pointer", fontFamily: "inherit" }}>{saving ? "Saving…" : saveLabel}</button>
+        {message && <span role="status" style={{ fontSize: 12.5, color: message === "Saved" ? "#4cb782" : "#ff8a8a" }}>{message}</span>}
+      </div>
+    </div>
+  );
+}
+
+// ── Admin: practice answers waiting for marks ────────────────────────────────
+function PracticeReviewsPanel({ api, isPhone, theme }) {
+  const [status, setStatus] = useState("pending");
+  const [data, setData] = useState({ reviews: [], pendingCount: 0 });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [openItem, setOpenItem] = useState(null);
+  const load = async (which = status) => {
+    setLoading(true);
+    setError("");
+    try {
+      setData(await api(`/api/admin/reviews?status=${which}`));
+    } catch (err) {
+      setError(err.message || "Could not load answers.");
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { load(status); }, [status]);
+  const T = theme || { text: "#111827", textSecondary: "#6b7280", border: "#e5e7eb", card: "#ffffff" };
+  const pill = (active) => ({ padding: "6px 12px", borderRadius: 999, border: `1px solid ${active ? "#2563eb" : T.border}`, background: active ? "#2563eb" : "transparent", color: active ? "#fff" : T.text, fontSize: 13, fontWeight: 600, cursor: "pointer" });
+  return (
+    <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 14, padding: isPhone ? 14 : 20 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 6 }}>
+        <div style={{ fontSize: 18, fontWeight: 700, color: T.text }}>Practice reviews</div>
+        <span style={{ fontSize: 12.5, padding: "2px 9px", borderRadius: 999, background: data.pendingCount ? "rgba(217,119,6,0.14)" : "rgba(22,163,74,0.12)", color: data.pendingCount ? "#b45309" : "#15803d", fontWeight: 700 }}>{data.pendingCount} waiting</span>
+        <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+          {[["pending", "Waiting"], ["reviewed", "Marked"], ["all", "All"]].map(([id, text]) => <button type="button" key={id} onClick={() => setStatus(id)} style={pill(status === id)}>{text}</button>)}
+          <button type="button" onClick={() => load()} style={pill(false)}>Refresh</button>
+        </div>
+      </div>
+      <div style={{ color: T.textSecondary, fontSize: 13, marginBottom: 14 }}>Excel and dashboard answers students submit in practice. Open one, look at it, and give marks and feedback. (Test answers are marked from the test report.)</div>
+      {error && <div role="alert" style={{ color: "#dc2626", fontSize: 13, marginBottom: 10 }}>{error}</div>}
+      {loading && !data.reviews.length ? <div style={{ color: T.textSecondary }}>Loading…</div> : !data.reviews.length ? (
+        <div style={{ color: T.textSecondary, fontSize: 14, padding: "20px 0" }}>{status === "pending" ? "Nothing waiting. All practice answers are marked." : "No answers yet."}</div>
+      ) : (
+        <div style={{ display: "grid", gap: 8 }}>
+          {data.reviews.map((item) => (
+            <div key={item.id} style={{ display: "grid", gridTemplateColumns: isPhone ? "1fr" : "minmax(0,1.3fr) minmax(0,1.4fr) 130px 120px", gap: 10, alignItems: "center", border: `1px solid ${T.border}`, borderRadius: 10, padding: "10px 14px" }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 700, color: T.text, fontSize: 14 }}>{item.student.name}</div>
+                <div style={{ color: T.textSecondary, fontSize: 12 }}>{[item.student.usn, item.student.email].filter(Boolean).join(" · ")}</div>
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <span style={{ fontSize: 10.5, fontWeight: 800, color: DATA_TYPE_INFO[item.type]?.color, marginRight: 8 }}>{DATA_TYPE_INFO[item.type]?.badge}</span>
+                <span style={{ color: T.text, fontSize: 13.5 }}>{item.problem.title}</span>
+                <div style={{ color: T.textSecondary, fontSize: 12 }}>{new Date(item.createdAt).toLocaleString()}</div>
+              </div>
+              <div style={{ fontSize: 13, fontWeight: 700, color: item.review ? "#15803d" : "#b45309" }}>{item.review ? `${item.review.marks} / ${item.review.maxMarks}` : "Waiting"}</div>
+              <button type="button" onClick={() => setOpenItem(item)} style={{ padding: "7px 12px", borderRadius: 8, border: "1px solid #2563eb", background: item.review ? "transparent" : "#2563eb", color: item.review ? "#2563eb" : "#fff", fontWeight: 700, fontSize: 12.5, cursor: "pointer" }}>
+                {item.review ? "View / change" : "Open & mark"}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <DataAnswerViewer
+        open={Boolean(openItem)}
+        title={openItem ? `${openItem.student.name} — ${openItem.problem.title}` : ""}
+        type={openItem?.type}
+        answer={openItem ? dataAnswerFromSaved(openItem.type, { code: JSON.stringify(openItem.answer) }) : null}
+        tables={openItem?.problem.dataTables || []}
+        rubric={openItem?.problem.rubric || ""}
+        statement={openItem?.problem.statement || ""}
+        isPhone={isPhone}
+        onClose={() => setOpenItem(null)}
+        sideExtra={openItem ? (
+          <MarkAnswerForm
+            key={openItem.id}
+            maxMarks={openItem.problem.marks}
+            initialMarks={openItem.review ? openItem.review.marks : ""}
+            initialFeedback={openItem.review?.feedback || ""}
+            onSave={async (marks, feedback) => {
+              const saved = await api(`/api/admin/reviews/${openItem.id}`, { method: "POST", body: JSON.stringify({ marks, feedback }) });
+              setOpenItem((prev) => (prev ? { ...prev, review: saved.review, status: saved.status } : prev));
+              load();
+            }}
+          />
+        ) : null}
+      />
     </div>
   );
 }
@@ -3899,6 +5492,7 @@ function CodingPlatform() {
     { id: "monitor", label: "Live monitor" },
     { id: "questions", label: "Question uploads" },
     { id: "reports", label: "Reports" },
+    { id: "reviews", label: "Practice reviews" },
     { id: "malpractice", label: "Malpractice" },
     { id: "leaderboard", label: "Leaderboard" },
     { id: "challenge", label: "Monthly challenge" },
@@ -3907,7 +5501,7 @@ function CodingPlatform() {
     { id: "students", label: "Students" },
     { id: "profile", label: "Profile" },
   ];
-  const questionCategories = ["DSA", "SQL", "OOP", "Python", "Web", "Other"];
+  const questionCategories = ["DSA", "SQL", "Excel", "Dashboard", "Data Analytics", "OOP", "Python", "Web", "Other"];
   const createDefaultQuestionUploadForm = () => ({
     type: "coding",
     title: "",
@@ -4140,6 +5734,13 @@ function CodingPlatform() {
   const [code, setCode]                       = useState("");
   const [webFiles, setWebFiles]               = useState([]);
   const [webCheckResult, setWebCheckResult]   = useState(null);
+  // Data analytics questions (SQL / Excel / dashboard): the answer being edited, the last SQL check,
+  // and (in practice) the latest submitted answer with the teacher's review.
+  const [dataAnswer, setDataAnswer]           = useState(null);
+  const [dataCheckResult, setDataCheckResult] = useState(null);
+  const [dataPracticeStatus, setDataPracticeStatus] = useState(null);
+  const [dataQuestionEditor, setDataQuestionEditor] = useState(null);
+  const [dataAnswerView, setDataAnswerView]   = useState(null);
   const [activeTab, setActiveTab]             = useState("description");
   const [consoleTab, setConsoleTab]           = useState("testcase");
   const [runResult, setRunResult]             = useState(null);
@@ -4237,7 +5838,10 @@ function CodingPlatform() {
   const [playgroundResult, setPlaygroundResult] = useState(null);
   // The IDE has two modes: "programs" (run code with stdin) and "web" (HTML/CSS/JS project with a live preview).
   const [playgroundMode, setPlaygroundModeState] = useState(() => {
-    try { return localStorage.getItem("devorbit.ideMode") === "web" ? "web" : "programs"; } catch { return "programs"; }
+    try {
+      const saved = localStorage.getItem("devorbit.ideMode");
+      return ["web", "sql", "sheet", "dashboard"].includes(saved) ? saved : "programs";
+    } catch { return "programs"; }
   });
   const setPlaygroundMode = (mode) => {
     setPlaygroundModeState(mode);
@@ -4254,6 +5858,28 @@ function CodingPlatform() {
   const setWebIdeFiles = (files) => {
     setWebIdeFilesState(files);
     try { localStorage.setItem("devorbit.webIDE.v1", JSON.stringify(files)); } catch {}
+  };
+  // IDE data workspace (SQL / spreadsheet / dashboard), kept in this browser.
+  const [dataIde, setDataIdeState] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("devorbit.dataIDE.v1") || "null");
+      if (saved && Array.isArray(saved.tables)) return saved;
+    } catch {}
+    const dataset = (window.DevOrbitDataPresets?.datasets || [])[0];
+    const tables = dataset ? dataset.tables.map((t) => ({ ...t })) : [];
+    return {
+      tables,
+      query: `SELECT *\nFROM ${(tables[0] && tables[0].name) || "data"}\nLIMIT 20;`,
+      workbook: window.DevOrbitData ? window.DevOrbitData.workbookFromTables(tables) : { sheets: [{ name: "Sheet1", cells: {} }] },
+      dashboard: { title: "", charts: [], insights: "" },
+    };
+  });
+  const setDataIde = (changes) => {
+    setDataIdeState((prev) => {
+      const next = { ...prev, ...changes };
+      try { localStorage.setItem("devorbit.dataIDE.v1", JSON.stringify(next)); } catch {}
+      return next;
+    });
   };
   const [playgroundExplorerOpen, setPlaygroundExplorerOpen] = useState(() => typeof window === "undefined" || window.innerWidth > 900);
   const playgroundTextareaRef = useRef(null);
@@ -5469,7 +7095,18 @@ function CodingPlatform() {
     setProblemNavigationSource(navigationSource);
 
     const savedAns = candidateCodingAnswers[p.dbId] || candidateCodingAnswers[p.id] || candidateCodingAnswers[p.legacyId];
-    if (p.type === "web") {
+    if (isDataProblemType(p.type)) {
+      const inExam = navigationSource === "contest" && contestEntered;
+      setDataAnswer(dataAnswerFromSaved(p.type, savedAns) || (!inExam && loadDataPracticeDraft(p)) || emptyDataAnswer(p));
+      setDataCheckResult(savedAns?.checkResult || null);
+      setDataPracticeStatus(null);
+      setCode("");
+      if (!inExam && authToken) {
+        performApiRequest(`/api/submissions/data/${encodeURIComponent(p.dbId || p.id)}`)
+          .then((data) => setDataPracticeStatus(data.submission || null))
+          .catch(() => {});
+      }
+    } else if (p.type === "web") {
       const inExam = navigationSource === "contest" && contestEntered;
       setWebFiles(webFilesFromAnswer(savedAns) || (!inExam && loadWebPracticeDraft(p)) || cloneWebFiles(p.webFiles));
       setWebCheckResult(savedAns?.checkResult || null);
@@ -7790,8 +9427,99 @@ function CodingPlatform() {
     }
   };
 
+  // Data analytics answers: SQL is checked by the server against the correct query; Excel and
+  // dashboard answers are only submitted and an admin marks them.
+  useEffect(() => {
+    const problem = selectedProblem;
+    if (!problem || !isDataProblemType(problem.type) || !dataAnswer) return;
+    const code = dataAnswerCode(problem.type, dataAnswer);
+    const isStarter = code === dataAnswerCode(problem.type, emptyDataAnswer(problem));
+    if (problemNavigationSource === "contest" && contestEntered) {
+      if (isStarter) return;
+      setCandidateCodingAnswers((prev) => {
+        const previous = prev[problem.dbId] || prev[problem.id] || {};
+        if (previous.code === code) return prev;
+        const entry = { ...previous, answer: dataAnswer, code, language: problem.type };
+        const next = { ...prev };
+        if (problem.id) next[problem.id] = entry;
+        if (problem.dbId) next[problem.dbId] = entry;
+        return next;
+      });
+    } else {
+      saveDataPracticeDraft(problem, isStarter ? null : dataAnswer);
+    }
+  }, [dataAnswer]);
+
+  const runDataCheck = async (isSubmit) => {
+    const p = selectedProblem;
+    if (!authToken || !currentUser || !currentUser.id) {
+      setAuthMode("login");
+      setAuthRole(DEFAULT_AUTH_ROLE);
+      setAuthModalOpen(true);
+      setDataCheckResult({ error: "Log in to check your answer." });
+      return;
+    }
+    const inExam = problemNavigationSource === "contest" && contestEntered;
+    const testId = inExam ? (activeContestAssignment?.id || null) : null;
+    if (p.type !== "sql" && isSubmit && !window.confirm(inExam ? "Submit this answer? You can still change it and submit again before the test ends." : "Send this answer to your teacher for marking?")) return;
+    if (isSubmit) setSubmitting(true); else setRunning(true);
+    const answer = dataAnswer;
+    try {
+      const data = await performApiRequest("/api/submissions/data", {
+        method: "POST",
+        body: JSON.stringify({ problemId: String(p.dbId || p.id), answer, submit: isSubmit, ...(testId ? { testId } : {}) }),
+      });
+      const checkResult = p.type === "sql"
+        ? { passed: Boolean(data.passed), status: data.status, message: data.message, result: data.result, expected: data.expected, submitted: Boolean(data.submitted) }
+        : { status: "PENDING_REVIEW", submitted: true, message: inExam ? "Answer submitted. Your teacher will mark it." : "Sent to your teacher. You'll see the marks here once it's reviewed." };
+      setDataCheckResult(checkResult);
+      const passed = p.type === "sql" && data.passed;
+      setCandidateCodingAnswers((prev) => {
+        const previous = prev[p.dbId] || prev[p.id] || {};
+        const entry = {
+          ...previous,
+          answer,
+          code: dataAnswerCode(p.type, answer),
+          language: p.type,
+          status: data.status,
+          testCasesPassed: passed ? 1 : 0,
+          totalTestCases: p.type === "sql" ? 1 : 0,
+          checkResult,
+          submitted: isSubmit ? true : Boolean(previous.submitted),
+        };
+        const next = { ...prev };
+        if (p.id) next[p.id] = entry;
+        if (p.dbId) next[p.dbId] = entry;
+        if (p.legacyId) next[p.legacyId] = entry;
+        return next;
+      });
+      if (p.type === "sql") {
+        const nextAttempted = new Set(attemptedProblems);
+        if (passed) {
+          nextAttempted.delete(p.id);
+          if (isSubmit) setSolved(new Set([...solved, p.id]));
+        } else {
+          nextAttempted.add(p.id);
+        }
+        setAttemptedProblems(nextAttempted);
+      }
+      if (isSubmit && isContestProblem) {
+        setContestSessionProgress({ ...contestSessionProgress, [p.id]: p.type === "sql" ? (passed ? "accepted" : "rejected") : "accepted" });
+      }
+      if (isSubmit && !inExam) {
+        setDataPracticeStatus({ id: data.submissionId, status: data.status, createdAt: new Date().toISOString(), review: null });
+        await loadStudentPortalData(problemCatalog);
+      }
+    } catch (error) {
+      setDataCheckResult({ error: `${error.message || "Could not check your answer."}${isSubmit ? " Your answer was not submitted." : ""}` });
+    } finally {
+      if (isSubmit) setSubmitting(false); else setRunning(false);
+    }
+  };
+
   const simulateRun = async (isSubmit) => {
     if (selectedProblem?.type === "web") return runWebChecks(isSubmit);
+    if (isDataProblemType(selectedProblem?.type)) return runDataCheck(isSubmit);
     if (isSubmit) setSubmitting(true); else setRunning(true);
     setConsoleOpen(true);
     setConsoleTab("result");
@@ -8194,6 +9922,7 @@ function CodingPlatform() {
   const problemMatchesSearch = (p) => {
     const query = searchQuery.trim().toLowerCase();
     if (filterTopic === "Web" && p.type === "web") { /* web projects always match the Web chip */ }
+    else if (isDataProblemType(p.type) && filterTopic === DATA_TYPE_INFO[p.type].label) { /* data questions match their type chip */ }
     else if (filterTopic !== "All" && !(p.tags || []).includes(filterTopic)) return false;
     if (!query) return true;
     return p.title.toLowerCase().includes(query) || (p.tags || []).some((tag) => String(tag).toLowerCase().includes(query));
@@ -8685,6 +10414,8 @@ function CodingPlatform() {
       ? true
       : questionTypeFilter === "web"
       ? probType === "web"
+      : questionTypeFilter === "data"
+      ? isDataProblemType(probType)
       : questionTypeFilter === "theory"
       ? (probType === "theory" || (Array.isArray(problem.options) && problem.options.length > 0))
       : (probType === "coding" && (!Array.isArray(problem.options) || problem.options.length === 0));
@@ -8923,6 +10654,10 @@ function CodingPlatform() {
     if (filterTopic !== "All" && !topTopics.includes(filterTopic)) topTopics.push(filterTopic);
     // Web projects always get their own chip so students can find them.
     if (problemCatalog.some((problem) => problem.type === "web") && !topTopics.includes("Web")) topTopics.push("Web");
+    // So do SQL, Excel and dashboard questions.
+    ["sql", "excel", "dashboard"].forEach((type) => {
+      if (problemCatalog.some((problem) => problem.type === type) && !topTopics.includes(DATA_TYPE_INFO[type].label)) topTopics.push(DATA_TYPE_INFO[type].label);
+    });
     const searchMatched = problemCatalog.filter(problemMatchesSearch);
     const diffTabs = ["All", "Easy", "Medium", "Hard"].map((label) => ({
       label,
@@ -10823,7 +12558,7 @@ function CodingPlatform() {
         <div>
           <div style={S.adminSectionTitle}>Question Bank</div>
           <div style={{ color:ADMIN_THEME.textSecondary, fontSize:13 }}>
-            {displayedProblemBank.length} {questionTypeFilter === "theory" ? "Theory MCQ" : questionTypeFilter === "coding" ? "Coding" : questionTypeFilter === "web" ? "Web project" : "database"} questions
+            {displayedProblemBank.length} {questionTypeFilter === "theory" ? "Theory MCQ" : questionTypeFilter === "coding" ? "Coding" : questionTypeFilter === "web" ? "Web project" : questionTypeFilter === "data" ? "Data analytics" : "database"} questions
           </div>
         </div>
 
@@ -10893,10 +12628,30 @@ function CodingPlatform() {
             >
               🌐 Web projects ({problemBank.filter(p => p.type === "web").length})
             </button>
+            <button
+              type="button"
+              onClick={() => setQuestionTypeFilter("data")}
+              style={{
+                padding:"4px 10px",
+                borderRadius:8,
+                fontSize:11,
+                fontWeight:700,
+                border:"none",
+                background:questionTypeFilter === "data" ? "#b45309" : "transparent",
+                color:questionTypeFilter === "data" ? "#ffffff" : "#94a3b8",
+                cursor:"pointer",
+              }}
+            >
+              📊 Data analytics ({problemBank.filter(p => isDataProblemType(p.type)).length})
+            </button>
           </div>
           <button type="button" onClick={() => setWebQuestionEditor({ problem: null })}
             style={{ ...S.adminButton("default"), padding:"6px 12px", fontSize:12, fontWeight:700, color:"#0d9488", borderColor:"rgba(13, 148, 136, 0.4)" }}>
             + Web project question
+          </button>
+          <button type="button" onClick={() => setDataQuestionEditor({ problem: null, type: "sql" })}
+            style={{ ...S.adminButton("default"), padding:"6px 12px", fontSize:12, fontWeight:700, color:"#b45309", borderColor:"rgba(180, 83, 9, 0.4)" }}>
+            + SQL / Excel / Dashboard question
           </button>
 
           <select value={questionCategoryFilter} onChange={(e)=>setQuestionCategoryFilter(e.target.value)} style={{ ...S.adminInput, width:120, padding:"6px 8px", fontSize:12 }}>
@@ -10931,13 +12686,13 @@ function CodingPlatform() {
                         letterSpacing: "0.06em",
                         padding: "2px 8px",
                         borderRadius: 999,
-                        background: probType === "web" ? "rgba(13, 148, 136, 0.14)" : isTheory ? "rgba(139, 92, 246, 0.14)" : "rgba(37, 99, 235, 0.14)",
-                        color: probType === "web" ? "#0d9488" : isTheory ? "#8b5cf6" : "#2563eb",
-                        border: `1px solid ${probType === "web" ? "rgba(13, 148, 136, 0.3)" : isTheory ? "rgba(139, 92, 246, 0.3)" : "rgba(37, 99, 235, 0.3)"}`,
+                        background: isDataProblemType(probType) ? "rgba(180, 83, 9, 0.12)" : probType === "web" ? "rgba(13, 148, 136, 0.14)" : isTheory ? "rgba(139, 92, 246, 0.14)" : "rgba(37, 99, 235, 0.14)",
+                        color: isDataProblemType(probType) ? "#b45309" : probType === "web" ? "#0d9488" : isTheory ? "#8b5cf6" : "#2563eb",
+                        border: `1px solid ${isDataProblemType(probType) ? "rgba(180, 83, 9, 0.3)" : probType === "web" ? "rgba(13, 148, 136, 0.3)" : isTheory ? "rgba(139, 92, 246, 0.3)" : "rgba(37, 99, 235, 0.3)"}`,
                         textTransform: "uppercase",
                       }}
                     >
-                      {probType === "web" ? "WEB PROJECT" : isTheory ? "THEORY" : "CODING"}
+                      {isDataProblemType(probType) ? DATA_TYPE_INFO[probType].badge : probType === "web" ? "WEB PROJECT" : isTheory ? "THEORY" : "CODING"}
                     </span>
                     <span style={{ fontSize:11, color:ADMIN_THEME.textSecondary, fontWeight:700 }}>
                       {problem.marks || (isTheory ? 2 : 10)} pts
@@ -10965,7 +12720,7 @@ function CodingPlatform() {
                     {isSelected ? "Selected" : "Add"}
                   </button>
                   <button
-                    onClick={() => (probType === "web" ? setWebQuestionEditor({ problem }) : startEditQuestion(problem))}
+                    onClick={() => (isDataProblemType(probType) ? setDataQuestionEditor({ problem, type: probType }) : probType === "web" ? setWebQuestionEditor({ problem }) : startEditQuestion(problem))}
                     style={{
                       ...S.adminButton("default"),
                       padding: "6px 12px",
@@ -11153,6 +12908,22 @@ function CodingPlatform() {
                 }}
               >
                 🌐 Web Project Question
+              </button>
+              <button
+                type="button"
+                onClick={() => setDataQuestionEditor({ problem: null, type: "sql" })}
+                title="SQL (auto-checked), Excel spreadsheet or Tableau-style dashboard (marked by an admin)"
+                style={{
+                  ...S.adminButton("default"),
+                  flex: 1,
+                  padding: "10px",
+                  fontWeight: 700,
+                  fontSize: 13,
+                  borderColor: "rgba(180, 83, 9, 0.45)",
+                  color: "#b45309",
+                }}
+              >
+                📊 SQL / Excel / Dashboard
               </button>
             </div>
           </div>
@@ -11668,7 +13439,7 @@ function CodingPlatform() {
     const isContestProblem = problem && contestProblemSet.some((item) => sameValue(item.id, problem.id));
     const isTheory = problem && (problem.type === "theory" || (Array.isArray(problem.options) && problem.options.length > 0));
     const isStarterCode = problem && String(code || "").trim() === String(problem.starterCode?.[lang] || "").trim();
-    if (contestEntered && isContestProblem && !isTheory && problem.type !== "web" && String(code || "").trim() && !isStarterCode) {
+    if (contestEntered && isContestProblem && !isTheory && problem.type !== "web" && !isDataProblemType(problem.type) && String(code || "").trim() && !isStarterCode) {
       const previous = codingAnswers[problem.dbId] || codingAnswers[problem.id] || {};
       if (previous.code !== code) {
         const entry = { ...previous, code, language: lang };
@@ -11752,6 +13523,7 @@ function CodingPlatform() {
     return (
       <div style={{ ...S.app, minHeight: "100vh" }}>
         <WebAnswerViewer open={Boolean(webAnswerView)} title={webAnswerView?.title || ""} files={webAnswerView?.files || []} checks={webAnswerView?.checks || null} onClose={() => setWebAnswerView(null)} isPhone={isPhone} />
+        <DataAnswerViewer open={Boolean(dataAnswerView)} title={dataAnswerView?.title || ""} type={dataAnswerView?.type} answer={dataAnswerView?.answer || null} tables={dataAnswerView?.tables || []} statement={dataAnswerView?.statement || ""} isPhone={isPhone} onClose={() => setDataAnswerView(null)} />
         <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Outfit:wght@400;500;600;700&family=Space+Grotesk:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
         <nav style={S.nav}>
           <span style={S.logo} onClick={() => { setAssessmentResult(null); setView("home"); }}>{"</> devOrbit"}</span>
@@ -11841,8 +13613,9 @@ function CodingPlatform() {
               {questions.map((q, idx) => {
                 const isTheory = q.type === "theory";
                 const isWeb = q.type === "web";
-                const isSuccess = q.status === "Correct" || q.status === "Passed" || q.status === "ACCEPTED";
-                const isPartial = q.status === "Partial" || q.status === "PARTIAL";
+                const isData = isDataProblemType(q.type);
+                const isSuccess = q.status === "Correct" || q.status === "Passed" || q.status === "ACCEPTED" || q.status === "Reviewed";
+                const isPartial = q.status === "Partial" || q.status === "PARTIAL" || q.needsReview;
 
                 return (
                   <div
@@ -11859,7 +13632,7 @@ function CodingPlatform() {
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
                       <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
                         <span style={{ fontSize: 11, fontWeight: 800, padding: "3px 8px", borderRadius: 999, background: isTheory ? "rgba(139, 92, 246, 0.16)" : "rgba(37, 99, 235, 0.16)", color: isTheory ? "#c4b5fd" : "#93c5fd" }}>
-                          {isWeb ? "WEB PROJECT" : isTheory ? "THEORY" : "CODING"}
+                          {isData ? DATA_TYPE_INFO[q.type].badge : isWeb ? "WEB PROJECT" : isTheory ? "THEORY" : "CODING"}
                         </span>
                         <span style={{ color: "#f5f6ff", fontWeight: 700, fontSize: 16 }}>
                           Q{idx + 1}. {q.title}
@@ -11867,21 +13640,33 @@ function CodingPlatform() {
                       </div>
                       <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
                         <span style={{ fontSize: 13, fontWeight: 800, color: isSuccess ? "#4ade80" : isPartial ? "#fcd34d" : "#f87171" }}>
-                          {q.status}
+                          {q.needsReview ? "Waiting for your teacher to mark" : q.status}
                         </span>
                         <span style={{ fontSize: 14, fontWeight: 800, color: "#eef0ff", background: "#1e293b", padding: "4px 12px", borderRadius: 999 }}>
-                          {q.earnedMarks} / {q.marks} pts
+                          {q.needsReview ? "–" : q.earnedMarks} / {q.marks} pts
                         </span>
                       </div>
                     </div>
 
-                    {!isWeb && (
+                    {!isWeb && !isData && (
                       <div style={{ color: "#94a3b8", fontSize: 14, lineHeight: 1.6 }}>
                         {q.statement}
                       </div>
                     )}
 
-                    {isWeb ? (
+                    {isData ? (
+                      <div style={{ background: "#111827", padding: "14px", borderRadius: 12, display: "grid", gap: 10 }}>
+                        {q.type === "sql" && q.message && <div style={{ color: "#cbd5e1", fontSize: 13 }}>{q.message}</div>}
+                        {q.needsReview && <div style={{ color: "#fcd34d", fontSize: 13 }}>Your teacher marks this answer. Your score will update when it is marked.</div>}
+                        {q.feedback && <div style={{ color: "#e2e8f0", fontSize: 13, whiteSpace: "pre-wrap" }}>Teacher's feedback: “{q.feedback}”</div>}
+                        {(q.submittedCode || q.submittedAnswer) && (
+                          <button type="button" onClick={() => openDataAnswerView({ title: q.title, q })}
+                            style={{ justifySelf: "start", padding: "6px 12px", fontSize: 12.5, fontWeight: 700, borderRadius: 8, border: "1px solid #fbbf24", background: "rgba(251, 191, 36, 0.1)", color: "#fbbf24", cursor: "pointer" }}>
+                            Open my answer
+                          </button>
+                        )}
+                      </div>
+                    ) : isWeb ? (
                       <div style={{ background: "#111827", padding: "14px", borderRadius: 12, display: "grid", gap: 10 }}>
                         <WebCheckList checks={q.checks || []} />
                         {(q.submittedFiles || []).length > 0 && (
@@ -11925,6 +13710,20 @@ function CodingPlatform() {
         </div>
       </div>
     );
+  };
+
+  // Opens a student's SQL / Excel / dashboard answer from a test result, with the question's data.
+  const openDataAnswerView = async ({ title, q, sideExtra = null }) => {
+    const type = q.type;
+    const answer = type === "sql" ? { query: q.submittedCode || "" } : q.submittedAnswer ? dataAnswerFromSaved(type, { code: JSON.stringify(q.submittedAnswer) }) : null;
+    let problem = [...(problemBank || []), ...(problemCatalog || [])].find((item) => sameValue(item.dbId, q.questionId)) || null;
+    if (!problem || !(problem.dataTables || []).length) {
+      try {
+        const data = await performApiRequest(`/api/problems/${encodeURIComponent(q.questionId)}`);
+        problem = mapProblemRecord(data.problem) || problem;
+      } catch {}
+    }
+    setDataAnswerView({ title, type, answer, tables: problem?.dataTables || [], rubric: problem?.rubric || "", statement: problem?.statement || q.statement || "", sideExtra });
   };
 
   const loadReportsOverview = async () => {
@@ -12771,7 +14570,32 @@ function CodingPlatform() {
             <div style={{ fontSize: 14, fontWeight: 800, color: "#cbd5e1" }}>QUESTION-BY-QUESTION EVALUATION DETAILS</div>
             {questions.map((q, idx) => {
               const isWeb = q.type === "web";
+              const isData = isDataProblemType(q.type);
               const isCoding = q.type === "coding";
+              const saveQuestionMarks = async (marks, feedback) => {
+                const result = await performApiRequest(`/api/admin/reports/tests/${studentReportModalData.testId}/students/${studentReportModalData.studentId}/marks`, {
+                  method: "POST",
+                  body: JSON.stringify({ questionId: String(q.questionId), marks, ...(feedback !== undefined ? { feedback } : {}) }),
+                });
+                setStudentReportModalData((prev) => {
+                  if (!prev?.submission) return prev;
+                  const list = (prev.submission.details?.questions || []).map((item, i) => (i === idx ? result.question : item));
+                  return {
+                    ...prev,
+                    submission: {
+                      ...prev.submission,
+                      details: { ...prev.submission.details, questions: list },
+                      totalScore: result.totalScore,
+                      percentage: result.percentage,
+                      theoryScore: result.theoryScore,
+                      codingScore: result.codingScore,
+                    },
+                  };
+                });
+                if (activeTestReport && studentReportModalData.testId) {
+                  performApiRequest(`/api/admin/reports/tests/${studentReportModalData.testId}`).then(setActiveTestReport).catch(() => {});
+                }
+              };
               const isPassed = q.status === "ACCEPTED" || q.status === "Passed" || q.status === "Correct";
               const isPartial = q.status === "Partial" || q.status === "PARTIAL";
 
@@ -12780,15 +14604,32 @@ function CodingPlatform() {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
                     <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                       <span style={{ fontSize: 10, fontWeight: 800, padding: "2px 8px", borderRadius: 999, background: isCoding ? "#1e3a8a" : "#2e1065", color: isCoding ? "#60a5fa" : "#c4b5fd", border: `1px solid ${isCoding ? "#3b82f6" : "#8b5cf6"}` }}>
-                        Q{idx + 1} — {isWeb ? "WEB PROJECT" : isCoding ? "CODING" : "THEORY / MCQ"}
+                        Q{idx + 1} — {isData ? DATA_TYPE_INFO[q.type].badge : isWeb ? "WEB PROJECT" : isCoding ? "CODING" : "THEORY / MCQ"}
                       </span>
                       <span style={{ fontWeight: 800, color: "#f8fafc", fontSize: 15 }}>{q.title}</span>
                     </div>
 
                     <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
                       <span style={{ fontSize: 12, fontWeight: 800, color: isPassed ? "#4ade80" : isPartial ? "#facc15" : "#f87171" }}>
-                        {q.status} ({q.earnedMarks} / {q.marks} pts)
+                        {q.needsReview ? "Needs your marks" : q.status} ({q.earnedMarks} / {q.marks} pts)
                       </span>
+
+                      {isData && (
+                        <button
+                          onClick={() => openDataAnswerView({
+                            title: `${studentReportModalData.student?.name || "Student"} — ${q.title}`,
+                            q,
+                            sideExtra: studentReportModalData.testId && q.questionId ? (
+                              <MarkAnswerForm key={`${q.questionId}-${q.earnedMarks}`} maxMarks={Number(q.marks) || 0} initialMarks={q.needsReview ? "" : q.earnedMarks} initialFeedback={q.feedback || ""}
+                                onSave={(marks, feedback) => saveQuestionMarks(marks, feedback)} />
+                            ) : null,
+                          })}
+                          disabled={!(q.submittedCode || q.submittedAnswer)}
+                          style={{ padding: "3px 10px", fontSize: 11, fontWeight: 700, borderRadius: 6, border: "1px solid #fbbf24", background: "rgba(251, 191, 36, 0.12)", color: "#fbbf24", cursor: (q.submittedCode || q.submittedAnswer) ? "pointer" : "not-allowed", opacity: (q.submittedCode || q.submittedAnswer) ? 1 : 0.5 }}
+                        >
+                          📊 OPEN ANSWER
+                        </button>
+                      )}
 
                       {isWeb && (
                         <button
@@ -12810,9 +14651,16 @@ function CodingPlatform() {
                     </div>
                   </div>
 
-                  {!isWeb && <div style={{ color: "#94a3b8", fontSize: 13, whiteSpace: "pre-wrap" }}>{q.statement}</div>}
+                  {!isWeb && !isData && <div style={{ color: "#94a3b8", fontSize: 13, whiteSpace: "pre-wrap" }}>{q.statement}</div>}
 
-                  {isWeb ? (
+                  {isData ? (
+                    <div style={{ display: "grid", gap: 6, background: "#0f172a", padding: "10px 12px", borderRadius: 10, fontSize: 12, color: "#cbd5e1" }}>
+                      {q.type === "sql"
+                        ? <div>Automatic check: <strong style={{ color: q.status === "ACCEPTED" ? "#4ade80" : "#f87171" }}>{q.message || q.status}</strong></div>
+                        : <div>{q.needsReview ? "Marked by you: open the answer, then give marks." : q.status === "No Submission" ? "No answer submitted." : "Marked."}</div>}
+                      {q.feedback && <div>Feedback: <span style={{ color: "#e2e8f0" }}>{q.feedback}</span></div>}
+                    </div>
+                  ) : isWeb ? (
                     <div style={{ display: "grid", gap: 10, background: "#0f172a", padding: "10px 12px", borderRadius: 10 }}>
                       <div style={{ fontSize: 12, color: "#cbd5e1" }}>Checks passed: <strong>{q.testCasesPassed ?? 0} / {q.totalTestCases ?? 0}</strong> · Files: <strong>{(q.submittedFiles || []).map((file) => file.name).join(", ") || "none"}</strong></div>
                       <WebCheckList checks={q.checks || []} />
@@ -12829,33 +14677,10 @@ function CodingPlatform() {
                       {q.explanation && <div style={{ color: "#94a3b8", fontSize: 11, marginTop: 2 }}>💡 Explanation: {q.explanation}</div>}
                     </div>
                   )}
-                  {(isWeb || isCoding) && q.questionId && studentReportModalData.testId && (
+                  {(isWeb || isCoding || isData) && q.questionId && studentReportModalData.testId && (
                     <QuestionMarksEditor
                       question={q}
-                      onSave={async (marks) => {
-                        const result = await performApiRequest(`/api/admin/reports/tests/${studentReportModalData.testId}/students/${studentReportModalData.studentId}/marks`, {
-                          method: "POST",
-                          body: JSON.stringify({ questionId: String(q.questionId), marks }),
-                        });
-                        setStudentReportModalData((prev) => {
-                          if (!prev?.submission) return prev;
-                          const list = (prev.submission.details?.questions || []).map((item, i) => (i === idx ? result.question : item));
-                          return {
-                            ...prev,
-                            submission: {
-                              ...prev.submission,
-                              details: { ...prev.submission.details, questions: list },
-                              totalScore: result.totalScore,
-                              percentage: result.percentage,
-                              theoryScore: result.theoryScore,
-                              codingScore: result.codingScore,
-                            },
-                          };
-                        });
-                        if (activeTestReport && studentReportModalData.testId) {
-                          performApiRequest(`/api/admin/reports/tests/${studentReportModalData.testId}`).then(setActiveTestReport).catch(() => {});
-                        }
-                      }}
+                      onSave={(marks) => saveQuestionMarks(marks)}
                     />
                   )}
                 </div>
@@ -13965,6 +15790,32 @@ function CodingPlatform() {
               try { await loadProblemBank(); } catch {}
             }}
           />
+          <DataQuestionModal
+            open={Boolean(dataQuestionEditor)}
+            problem={dataQuestionEditor?.problem || null}
+            initialType={dataQuestionEditor?.type || "sql"}
+            api={performApiRequest}
+            isPhone={isPhone}
+            onClose={() => setDataQuestionEditor(null)}
+            onSaved={async (saved, wasEdit) => {
+              setDataQuestionEditor(null);
+              setPortalMessage(wasEdit ? `Saved "${saved?.title || "data question"}".` : `Added the data analytics question "${saved?.title || ""}". Students can practise it now, and you can add it to a test from the Question Bank.`);
+              setQuestionTypeFilter("data");
+              try { await loadProblemBank(); } catch {}
+            }}
+          />
+          <DataAnswerViewer
+            open={Boolean(dataAnswerView)}
+            title={dataAnswerView?.title || ""}
+            type={dataAnswerView?.type}
+            answer={dataAnswerView?.answer || null}
+            tables={dataAnswerView?.tables || []}
+            rubric={dataAnswerView?.rubric || ""}
+            statement={dataAnswerView?.statement || ""}
+            sideExtra={dataAnswerView?.sideExtra || null}
+            isPhone={isPhone}
+            onClose={() => setDataAnswerView(null)}
+          />
           {renderStudentReportModal()}
           <WebAnswerViewer open={Boolean(webAnswerView)} title={webAnswerView?.title || ""} files={webAnswerView?.files || []} checks={webAnswerView?.checks || null} onClose={() => setWebAnswerView(null)} isPhone={isPhone} />
           {renderCodeInspectionModal()}
@@ -14998,6 +16849,7 @@ function CodingPlatform() {
 
           {adminTab === "questions" && renderQuestionUploads()}
           {adminTab === "reports" && renderAdminReports()}
+          {adminTab === "reviews" && <PracticeReviewsPanel api={performApiRequest} isPhone={isPhone} theme={{ text: ADMIN_THEME.text, textSecondary: ADMIN_THEME.textSecondary, border: ADMIN_THEME.border || "#e5e7eb", card: ADMIN_THEME.card || ADMIN_THEME.surface || "#ffffff" }} />}
           {adminTab === "malpractice" && renderAdminMalpracticeReports()}
           {adminTab === "leaderboard" && renderAdminLeaderboard()}
           {adminTab === "challenge" && renderAdminChallenges()}
@@ -15804,7 +17656,7 @@ function CodingPlatform() {
   if (view === "playground") {
     const ideModeSwitch = (
       <div role="tablist" aria-label="IDE mode" style={{ display:"inline-flex", gap:2, padding:3, background:"#1a1a1a", border:"1px solid #2a2a2a", borderRadius:8 }}>
-        {[["programs", "Programs"], ["web", "Web project"]].map(([mode, label]) => (
+        {[["programs", "Programs"], ["web", "Web project"], ["sql", "SQL"], ["sheet", "Spreadsheet"], ["dashboard", "Dashboard"]].map(([mode, label]) => (
           <button key={mode} type="button" role="tab" aria-selected={playgroundMode === mode} onClick={() => setPlaygroundMode(mode)}
             style={{ background:playgroundMode === mode ? "#2e2e2e" : "transparent", border:"none", borderRadius:6, padding:"5px 11px", color:playgroundMode === mode ? "#f2f2f2" : "#a3a3a3", fontFamily:"inherit", fontSize:13, fontWeight:playgroundMode === mode ? 600 : 500, cursor:"pointer" }}>
             {label}
@@ -15812,6 +17664,108 @@ function CodingPlatform() {
         ))}
       </div>
     );
+    if (playgroundMode === "sql" || playgroundMode === "sheet" || playgroundMode === "dashboard") {
+      const datasets = dataPresets().datasets || [];
+      const tools = dataTools();
+      const loadDataset = (id) => {
+        const dataset = datasets.find((item) => item.id === id);
+        if (!dataset) return;
+        const tables = dataset.tables.map((t) => ({ ...t }));
+        if (playgroundMode === "sheet") {
+          if (!window.confirm(`Open "${dataset.label}" in the spreadsheet? Your current workbook will be replaced.`)) return;
+          setDataIde({ tables, workbook: tools.workbookFromTables(tables) });
+        } else if (playgroundMode === "dashboard") {
+          if (dataIde.dashboard.charts.length && !window.confirm(`Use "${dataset.label}"? Charts that use other tables will show an error until you change them.`)) return;
+          setDataIde({ tables });
+        } else {
+          setDataIde({ tables, query: `SELECT *\nFROM ${tables[0].name}\nLIMIT 20;` });
+        }
+      };
+      const importCsv = async (file) => {
+        try {
+          const csv = await readCsvFile(file);
+          let name = tableNameFromFile(file.name);
+          while (dataIde.tables.some((t) => t.name.toLowerCase() === name.toLowerCase())) name = `${name}_2`;
+          const table = { name, csv };
+          const tables = [...dataIde.tables, table].slice(-8);
+          if (playgroundMode === "sheet") {
+            const sheet = tools.workbookFromTables([table]).sheets[0];
+            setDataIde({ tables, workbook: { ...dataIde.workbook, sheets: [...dataIde.workbook.sheets, sheet].slice(0, 10) } });
+          } else {
+            setDataIde({ tables });
+          }
+        } catch (error) {
+          window.alert(error.message || "Could not import the file.");
+        }
+      };
+      const downloadText = (text, name, type) => {
+        const blob = new Blob([text], { type });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      };
+      const exportSheetCsv = () => {
+        const sheet = dataIde.workbook.sheets[0];
+        if (!sheet) return;
+        const engine = tools.createWorkbookEngine(dataIde.workbook);
+        let rows = 0; let cols = 0;
+        Object.keys(sheet.cells).forEach((id) => { const pos = tools.parseCellId(id); if (pos) { rows = Math.max(rows, pos.row + 1); cols = Math.max(cols, pos.col + 1); } });
+        const lines = [];
+        for (let r = 0; r < rows; r += 1) {
+          const values = [];
+          for (let c = 0; c < cols; c += 1) {
+            const text = tools.displayValue(engine.value(sheet.name, tools.cellId(c, r)));
+            values.push(/[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text);
+          }
+          lines.push(values.join(","));
+        }
+        downloadText(lines.join("\n"), `${sheet.name}.csv`, "text/csv");
+      };
+      const hint = playgroundMode === "sql" ? "Write SQL on the tables (SQLite). Ctrl+Enter runs."
+        : playgroundMode === "sheet" ? "A spreadsheet with Excel formulas: SUM, IF, VLOOKUP, COUNTIF and more."
+        : "Build charts and KPIs from the tables, like a Tableau dashboard.";
+      const barButton = { background:"transparent", border:"1px solid #333", color:"#d4d4d4", padding:"6px 11px", borderRadius:6, fontSize:13, cursor:"pointer", fontFamily:"inherit", whiteSpace:"nowrap" };
+      return (
+        <div style={{ position: "relative" }}>
+          <ScreenShield active={shieldActive} message={shieldActiveMessage} title={shieldTitle} action={shieldAction} />
+          {renderFullscreenGate()}
+          {renderLiveTestPopupModal()}
+          <div style={{ ...S.app, background:"#131313", color:"#ececec", fontFamily:"'IBM Plex Sans','Outfit',system-ui,sans-serif", height: isCompact ? "auto" : "100vh", overflow: isCompact ? "visible" : "hidden", opacity: shieldActive ? 0 : 1, pointerEvents: shieldActive ? "none" : "auto", transition: "opacity 0.12s ease" }}>
+            <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+            {renderStudentNav("playground")}
+            <div style={{ display:"flex", alignItems:"center", gap:10, flexWrap:"wrap", padding:`8px ${isPhone ? 12 : 16}px`, borderBottom:"1px solid #222", flexShrink:0 }}>
+              <span style={{ color:"#f2f2f2", fontWeight:700, fontSize:14.5, marginRight:4 }}>DevOrbit IDE</span>
+              {ideModeSwitch}
+              {!isPhone && <span style={{ fontSize:12.5, color:"#8e8e8e" }}>{hint}</span>}
+              <div style={{ marginLeft:"auto", display:"flex", gap:8, alignItems:"center", flexWrap:"wrap" }}>
+                <select value="" onChange={(e) => loadDataset(e.target.value)} aria-label="Load a sample dataset"
+                  style={{ background:"#181818", border:"1px solid #333", color:"#ececec", padding:"6px 10px", borderRadius:6, fontSize:13, fontFamily:"inherit", cursor:"pointer" }}>
+                  <option value="">Sample data…</option>
+                  {datasets.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.label}</option>)}
+                </select>
+                <label style={barButton}>
+                  Import CSV
+                  <input type="file" accept=".csv,text/csv" style={{ display:"none" }} onChange={(e) => { importCsv(e.target.files?.[0]); e.target.value = ""; }} />
+                </label>
+                {playgroundMode === "sql" && <button type="button" style={barButton} onClick={() => downloadText(dataIde.query, "query.sql", "text/plain")}>Download .sql</button>}
+                {playgroundMode === "sheet" && <button type="button" style={barButton} onClick={exportSheetCsv} title="Download the first sheet's values as CSV">Download CSV</button>}
+              </div>
+            </div>
+            <div style={{ flex:1, minHeight:0, display:"flex", flexDirection:"column" }}>
+              {playgroundMode === "sql" ? (
+                <SqlWorkbench tables={dataIde.tables} query={dataIde.query} onChange={(query) => setDataIde({ query })} isPhone={isPhone} isCompact={isCompact} />
+              ) : playgroundMode === "sheet" ? (
+                <SpreadsheetEditor workbook={dataIde.workbook} onChange={(workbook) => setDataIde({ workbook })} isPhone={isPhone} />
+              ) : (
+                <DashboardBuilder tables={dataIde.tables} dashboard={dataIde.dashboard} onChange={(dashboard) => setDataIde({ dashboard })} isPhone={isPhone} />
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
     if (playgroundMode === "web") {
       const templates = webPresets().templates || [];
       const startTemplate = (id) => {
@@ -17112,8 +19066,10 @@ function CodingPlatform() {
   const consoleHeight = consoleOpen ? (isPhone ? 320 : 260) : 0;
   const isTheoryProblem = p && (p.type === "theory" || (Array.isArray(p.options) && p.options.length > 0));
   const isWebProblem = Boolean(p && p.type === "web");
-  // Web projects need room for the editor and the live preview, so the question panel is narrower.
-  const questionPanelWidth = isWebProblem ? "30%" : "42%";
+  const isDataProblem = Boolean(p && isDataProblemType(p.type));
+  const isReviewedDataProblem = isDataProblem && p.type !== "sql";
+  // Web projects and data questions need room for the editor, so the question panel is narrower.
+  const questionPanelWidth = isWebProblem || isDataProblem ? "30%" : "42%";
   const problemWorkspaceStyle = isCompact
     ? { display:"grid", gridTemplateColumns:"minmax(0, 1fr)", overflow:"visible", minHeight:"calc(100vh - 116px)" }
     : { display:"flex", flex:1, overflow:"hidden", height:`calc(100vh - ${(isExamWorkspace ? 92 : 53) + PROBLEM_ACTION_BAR_HEIGHT}px)` };
@@ -17434,15 +19390,64 @@ function CodingPlatform() {
                     <span key={t} style={{ fontSize:12.5, padding:isExamWorkspace ? "4px 11px" : "3px 9px", borderRadius:isExamWorkspace ? 999 : 4, background:isExamWorkspace ? "transparent" : "#232323", border:isExamWorkspace ? "1px solid #3a3a3a" : "none", color:"#c9c9c9" }}>{t}</span>
                   ))}
                 </div>
-                {candidateCodingAnswers[p.dbId || p.id]?.submitted && (
+                {isReviewedDataProblem && candidateCodingAnswers[p.dbId || p.id]?.submitted && isExamWorkspace && (
+                  <div style={{ padding:"10px 12px", borderRadius:6, background:"rgba(76,183,130,0.1)", border:"1px solid rgba(76,183,130,0.3)", color:"#4cb782", fontSize:13, fontWeight:500, marginBottom:20 }}>
+                    ✓ Submitted <span style={{ color:"#8e8e8e" }}>· your teacher will mark it after the test. You can still change it and submit again.</span>
+                  </div>
+                )}
+                {!isReviewedDataProblem && candidateCodingAnswers[p.dbId || p.id]?.submitted && (
                   <div style={{ display:"flex", alignItems:"center", gap:8, flexWrap:"wrap", padding:"10px 12px", borderRadius:6, background:"rgba(76,183,130,0.1)", border:"1px solid rgba(76,183,130,0.3)", color:"#4cb782", fontSize:13, fontWeight:500, marginBottom:20 }}>
                     <span>✓ Submitted</span>
-                    <span style={{ color:"#c9c9c9" }}>{candidateCodingAnswers[p.dbId || p.id].marks ?? 0} / {p.marks || 10} points</span>
-                    <span style={{ color:"#8e8e8e" }}>· {isWebProblem ? "checks" : "test cases"} passed {candidateCodingAnswers[p.dbId || p.id].testCasesPassed || 0} / {candidateCodingAnswers[p.dbId || p.id].totalTestCases || 3}</span>
+                    {!isDataProblem && <span style={{ color:"#c9c9c9" }}>{candidateCodingAnswers[p.dbId || p.id].marks ?? 0} / {p.marks || 10} points</span>}
+                    <span style={{ color:"#8e8e8e" }}>· {isDataProblem ? "result matched" : isWebProblem ? "checks" : "test cases"}{isDataProblem ? "" : " passed"} {candidateCodingAnswers[p.dbId || p.id].testCasesPassed || 0} / {candidateCodingAnswers[p.dbId || p.id].totalTestCases || 3}</span>
                   </div>
                 )}
                 {!questionRepeatsTitle && (
-                  <div className="dv-ws-body" style={{ marginBottom:26 }} dangerouslySetInnerHTML={{ __html:isWebProblem ? webStatementHtml(p.description) : p.description }} />
+                  <div className="dv-ws-body" style={{ marginBottom:26 }} dangerouslySetInnerHTML={{ __html:isWebProblem || isDataProblem ? webStatementHtml(p.description) : p.description }} />
+                )}
+                {isDataProblem && (
+                  <div style={{ marginBottom:24, display:"grid", gap:14 }}>
+                    <div>
+                      <div style={{ color:"#f2f2f2", fontSize:15, fontWeight:600, marginBottom:10 }}>Data</div>
+                      <div style={{ display:"grid", gap:6 }}>
+                        {(p.dataTables || []).map((table) => {
+                          const parsed = dataTools() ? dataTools().tableFromCsv(table) : { columns: [], rows: [] };
+                          return (
+                            <div key={table.name} style={{ padding:"8px 10px", background:"#181818", border:"1px solid #262626", borderRadius:6, fontSize:13, lineHeight:1.5 }}>
+                              <div style={{ display:"flex", gap:8 }}>
+                                <span style={{ fontFamily:DATA_MONO, color:"#ececec", fontWeight:600 }}>{table.name}</span>
+                                <span style={{ marginLeft:"auto", color:"#8e8e8e", fontSize:12 }}>{parsed.rows.length} rows</span>
+                              </div>
+                              <div style={{ color:"#a3a3a3", fontFamily:DATA_MONO, fontSize:11.5, marginTop:3 }}>{parsed.columns.map((c) => c.name).join(", ")}</div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div style={{ color:"#8e8e8e", fontSize:12.5, lineHeight:1.6, padding:"10px 12px", border:"1px solid #262626", borderRadius:6, background:"#161616" }}>
+                      {p.type === "sql"
+                        ? <>Your query runs on these tables. Press <b style={{ color:"#d4d4d4" }}>Check answer</b> to compare your result with the expected result{isExamWorkspace ? "" : " (column names don't matter)"}; only <b style={{ color:"#d4d4d4" }}>Submit</b> saves it. Your teacher can adjust the marks.</>
+                        : <>This answer is <b style={{ color:"#d4d4d4" }}>marked by your teacher</b>, not automatically. Your work is saved as you go{isExamWorkspace ? "" : " in this browser"}; press <b style={{ color:"#d4d4d4" }}>{isExamWorkspace ? "Submit answer" : "Submit for review"}</b> when it is ready. Worth {p.marks || 20} marks.</>}
+                    </div>
+                    {!isExamWorkspace && dataPracticeStatus && (
+                      <div role="status" style={{ padding:"10px 12px", borderRadius:6, fontSize:13, lineHeight:1.6, border:`1px solid ${dataPracticeStatus.review ? "rgba(76,183,130,0.35)" : "rgba(233,184,74,0.35)"}`, background:dataPracticeStatus.review ? "rgba(76,183,130,0.08)" : "rgba(233,184,74,0.07)" }}>
+                        {dataPracticeStatus.review ? (
+                          <>
+                            <div style={{ color:"#4cb782", fontWeight:600 }}>Marked: {dataPracticeStatus.review.marks} / {dataPracticeStatus.review.maxMarks}</div>
+                            {dataPracticeStatus.review.feedback && <div style={{ color:"#d4d4d4", whiteSpace:"pre-wrap", marginTop:4 }}>“{dataPracticeStatus.review.feedback}”</div>}
+                            <div style={{ color:"#8e8e8e", fontSize:12, marginTop:4 }}>Submitted {new Date(dataPracticeStatus.createdAt).toLocaleString()}</div>
+                          </>
+                        ) : dataPracticeStatus.status === "PENDING_REVIEW" ? (
+                          <div style={{ color:"#e9b84a" }}>Submitted {new Date(dataPracticeStatus.createdAt).toLocaleString()} · waiting for your teacher to mark it.</div>
+                        ) : (
+                          <div style={{ color:dataPracticeStatus.status === "ACCEPTED" ? "#4cb782" : "#ff8a8a" }}>Last submission: {dataPracticeStatus.status === "ACCEPTED" ? "correct" : "not correct"} ({new Date(dataPracticeStatus.createdAt).toLocaleString()})</div>
+                        )}
+                      </div>
+                    )}
+                    {isReviewedDataProblem && dataCheckResult && (
+                      <div role="status" style={{ padding:"10px 12px", borderRadius:6, fontSize:13, color:dataCheckResult.error ? "#ff8a8a" : "#4cb782", border:"1px solid #262626", background:"#161616" }}>{dataCheckResult.error || dataCheckResult.message}</div>
+                    )}
+                  </div>
                 )}
                 {isWebProblem && (p.webChecks || []).length > 0 && (
                   <div style={{ marginBottom:24 }}>
@@ -17532,7 +19537,34 @@ function CodingPlatform() {
         </div>
 
         
-        {isWebProblem ? (
+        {isDataProblem ? (
+          <div style={editorPanelStyle}>
+            <div style={{ flex:1, minHeight:0, display:"flex", flexDirection:"column" }}>
+              {p.type === "sql" ? (
+                <SqlWorkbench
+                  key={p.dbId || p.id}
+                  tables={p.dataTables || []}
+                  query={dataAnswer?.query || ""}
+                  onChange={(query) => setDataAnswer({ query })}
+                  checkResult={dataCheckResult && (dataCheckResult.message || dataCheckResult.error) ? dataCheckResult : null}
+                  isPhone={isPhone}
+                  isCompact={isCompact}
+                  toolbarExtra={(
+                    <button type="button" className="dv-ws-btn" title="Go back to the starter query"
+                      onClick={() => { if (window.confirm("Reset the query? Your changes will be lost.")) { setDataAnswer(emptyDataAnswer(p)); setDataCheckResult(null); } }}
+                      style={{ background:"transparent", border:"1px solid #333", color:"#d4d4d4", padding:"4px 9px", borderRadius:6, fontSize:12.5, cursor:"pointer", fontFamily:"inherit" }}>
+                      Reset
+                    </button>
+                  )}
+                />
+              ) : p.type === "excel" ? (
+                <SpreadsheetEditor key={p.dbId || p.id} workbook={dataAnswer?.workbook} onChange={(workbook) => setDataAnswer({ workbook })} isPhone={isPhone} />
+              ) : (
+                <DashboardBuilder key={p.dbId || p.id} tables={p.dataTables || []} dashboard={dataAnswer?.dashboard} onChange={(dashboard) => setDataAnswer({ dashboard })} isPhone={isPhone} />
+              )}
+            </div>
+          </div>
+        ) : isWebProblem ? (
           <div style={editorPanelStyle}>
             <div style={{ flex:1, minHeight:0, display:"flex", flexDirection:"column" }}>
               <WebWorkbench
@@ -17759,7 +19791,7 @@ function CodingPlatform() {
       <div style={{ background: "#131313", borderTop: "1px solid #262626", display: "flex", alignItems: "stretch", position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 80, height: PROBLEM_ACTION_BAR_HEIGHT, boxSizing: "border-box" }}>
         {!isCompact && <div style={{ width:questionPanelWidth, borderRight:"1px solid #262626", flexShrink:0, boxSizing:"border-box" }} />}
         <div style={{ flex:1, minWidth:0, display:"flex", alignItems:"center", gap:10, padding:`0 ${isPhone ? 12 : 16}px` }}>
-          {!isTheoryProblem && !isWebProblem && (
+          {!isTheoryProblem && !isWebProblem && !isDataProblem && (
             <button onClick={() => setConsoleOpen(!consoleOpen)} aria-expanded={consoleOpen} className="dv-ws-btn"
               style={{ background:"none", border:"1px solid transparent", borderRadius:6, color:"#c9c9c9", fontFamily:"inherit", fontSize:13.5, cursor:"pointer", display:"inline-flex", alignItems:"center", gap:7, padding:"7px 10px" }}>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ transform:consoleOpen ? "rotate(180deg)" : "none", transition:"transform 0.2s" }}><path d="M6 15l6-6 6 6" /></svg>
@@ -17769,19 +19801,19 @@ function CodingPlatform() {
           <div style={{ marginLeft:"auto", display:"flex", gap:10, alignItems:"center" }}>
             {!isTheoryProblem && (
               <>
-                <button onClick={() => simulateRun(false)} disabled={running || submitting} className="dv-ws-btn"
+                {!isReviewedDataProblem && <button onClick={() => simulateRun(false)} disabled={running || submitting} className="dv-ws-btn"
                   style={{ background:"#1a1a1a", border:"1px solid #333", color:"#ececec", borderRadius:6, padding:isPhone ? "9px 12px" : "10px 18px", fontFamily:"inherit", fontSize:14, fontWeight:600, display:"inline-flex", alignItems:"center", gap:8, cursor:running || submitting ? "not-allowed" : "pointer", opacity:running || submitting ? 0.6 : 1 }}>
                   {running
                     ? <span style={{ width:12, height:12, border:"2px solid #555", borderTopColor:"#ececec", borderRadius:"50%", display:"inline-block", animation:"dvSpin 0.8s linear infinite" }} />
                     : <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l13-7.5z" /></svg>}
-                  {running ? (isWebProblem ? "Checking..." : "Running...") : isWebProblem ? "Run checks" : "Run code"}
-                </button>
+                  {running ? (isWebProblem || isDataProblem ? "Checking..." : "Running...") : isWebProblem ? "Run checks" : isDataProblem ? "Check answer" : "Run code"}
+                </button>}
                 <button onClick={handleSubmitClick} disabled={running || submitting}
                   style={{ background:"#e8873a", border:"1px solid #e8873a", color:"#1a1009", borderRadius:6, padding:isPhone ? "9px 14px" : "10px 22px", fontFamily:"inherit", fontSize:14, fontWeight:600, display:"inline-flex", alignItems:"center", gap:8, cursor:running || submitting ? "not-allowed" : "pointer", opacity:running || submitting ? 0.7 : 1 }}
                   onMouseEnter={(e) => { if (!e.currentTarget.disabled) e.currentTarget.style.background = "#f0964d"; }}
                   onMouseLeave={(e) => { e.currentTarget.style.background = "#e8873a"; }}>
                   {submitting && <span style={{ width:12, height:12, border:"2px solid rgba(26,16,9,0.35)", borderTopColor:"#1a1009", borderRadius:"50%", display:"inline-block", animation:"dvSpin 0.8s linear infinite" }} />}
-                  {submitting ? "Evaluating..." : isExamWorkspace ? "Submit answer" : isWebProblem ? "Submit project" : "Submit code"}
+                  {submitting ? (isReviewedDataProblem ? "Sending..." : "Evaluating...") : isExamWorkspace ? "Submit answer" : isWebProblem ? "Submit project" : isReviewedDataProblem ? "Submit for review" : isDataProblem ? "Submit query" : "Submit code"}
                 </button>
               </>
             )}

@@ -16,6 +16,7 @@ const { requireSuperAdmin: superAdminOnly } = require('../controllers/collegeCon
 
 router.get('/', optionalAuth, controller.list);
 router.post('/web/check', requireAuth, requireRole('SETTER'), controller.checkWebDraft);
+router.post('/data/run', requireAuth, requireRole('SETTER'), controller.runDataDraft);
 router.post('/import', requireAuth, requireRole('ADMIN'), superAdminOnly, clearsProblemCaches, controller.importMany);
 router.post('/upload-mcq-pdf', requireAuth, requireRole('SETTER'), controller.uploadMcqPdf);
 router.post('/import-mcq-bulk', requireAuth, requireRole('SETTER'), clearsProblemCaches, controller.importBulkMcqs);

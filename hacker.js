@@ -21,6 +21,11 @@ const PUBLIC_FILES = new Map([
   ["/scholarlogic-logo.png", "scholarlogic-logo.png"],
   ["/web-runtime.js", "web-runtime.cjs"],
   ["/web-presets.js", "web-presets.cjs"],
+  ["/data-tools.js", "data-tools.cjs"],
+  ["/data-presets.js", "data-presets.cjs"],
+  // SQLite for running students' SQL in the browser (loaded only when a SQL screen opens).
+  ["/vendor/sql-wasm.js", "node_modules/sql.js/dist/sql-wasm.js"],
+  ["/vendor/sql-wasm.wasm", "node_modules/sql.js/dist/sql-wasm.wasm"],
 ]);
 
 const contentTypes = {
@@ -33,6 +38,7 @@ const contentTypes = {
   ".pdf": "application/pdf",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".wasm": "application/wasm",
 };
 
 // The app is written in JSX. Compile it once here (and again only when the file changes)

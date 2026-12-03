@@ -37,6 +37,7 @@ app.use('/api/run', runRoutes);
 app.use('/api/submissions', submissionRoutes);
 app.use('/api/tests', testRoutes);
 app.use('/api/admin/reports', reportsRoutes);
+app.use('/api/admin/reviews', require('./routes/reviews'));
 app.use('/api/proctoring', proctoringRoutes);
 app.use('/api/challenges', challengeRoutes);
 app.use('/api/admin/announcements', require('./routes/announcements'));

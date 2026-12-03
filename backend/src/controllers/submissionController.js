@@ -767,3 +767,117 @@ async function buildLeaderboard(collegeId = null) {
       totalRegisteredCount: students.length,
     };
 }
+
+// ── Data analytics answers (SQL / Excel workbook / dashboard) ────────────────
+const { isDataType } = require('../lib/problemHelpers');
+const { gradeSqlAnswer, tools: dataTools } = require('../lib/sqlGrader');
+const MAX_DATA_ANSWER_CHARS = 1500000;
+
+function normalizeDataAnswer(type, answer) {
+  if (type === 'sql') return { query: String(answer?.query || '').slice(0, 20000) };
+  if (type === 'excel') return { workbook: dataTools.normalizeWorkbook(answer?.workbook) };
+  return { dashboard: dataTools.normalizeDashboard(answer?.dashboard) };
+}
+exports.normalizeDataAnswer = normalizeDataAnswer;
+
+function dataAnswerIsEmpty(type, answer) {
+  if (type === 'sql') return !answer.query.trim();
+  if (type === 'excel') return !answer.workbook.sheets.some((sheet) => Object.keys(sheet.cells).length);
+  return !answer.dashboard.charts.length && !answer.dashboard.insights.trim();
+}
+
+// POST /api/submissions/data — { problemId, answer, submit, testId? }
+// SQL answers are checked right away against the question's correct query. Excel and dashboard
+// answers can only be submitted; an admin marks them.
+exports.dataAnswer = async (req, res) => {
+  try {
+    const problem = await resolveProblem(req.body?.problemId);
+    if (!problem || !isDataType(problem.type)) return res.status(404).json({ error: 'data question not found' });
+    const type = problem.type;
+    const submit = Boolean(req.body?.submit);
+    const testId = req.body?.testId ? String(req.body.testId) : null;
+    const answer = normalizeDataAnswer(type, req.body?.answer);
+    const code = type === 'sql' ? answer.query : JSON.stringify(type === 'excel' ? answer.workbook : answer.dashboard);
+    if (code.length > MAX_DATA_ANSWER_CHARS) return res.status(413).json({ error: 'Your answer is too large to save.' });
+
+    if (type === 'sql') {
+      const slot = takeWebCheckSlot(String(req.user.id));
+      if (slot.error) return res.status(429).json({ error: slot.error });
+      try {
+        const graded = await gradeSqlAnswer(problem, answer.query);
+        let submission = null;
+        if (submit) {
+          submission = await prisma.submission.create({
+            data: {
+              userId: req.user.id,
+              problemId: problem.id,
+              language: 'sql',
+              code,
+              status: graded.status,
+              results: [{ label: 'Result matches the expected result', status: graded.passed ? 'pass' : 'fail', message: graded.message }],
+              ...(testId ? { assignmentId: testId } : {}),
+            },
+          });
+          await syncUserBadge(req.user.id);
+        }
+        return res.json({
+          submitted: Boolean(submission),
+          submissionId: submission?.id || null,
+          status: graded.status,
+          passed: graded.passed,
+          message: graded.message,
+          result: graded.result,
+          // During a test the expected output is not shown.
+          expected: testId ? null : graded.expected,
+        });
+      } finally {
+        slot.release();
+      }
+    }
+
+    if (!submit) return res.status(400).json({ error: 'This answer is marked by your teacher. Use Submit to send it.' });
+    if (dataAnswerIsEmpty(type, answer)) return res.status(400).json({ error: 'Your answer is empty.' });
+    const submission = await prisma.submission.create({
+      data: {
+        userId: req.user.id,
+        problemId: problem.id,
+        language: type,
+        code,
+        status: 'PENDING_REVIEW',
+        results: [],
+        review: null,
+        ...(testId ? { assignmentId: testId } : {}),
+      },
+    });
+    return res.json({ submitted: true, submissionId: submission.id, status: 'PENDING_REVIEW' });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({ error: 'Could not save your answer right now. Try again.' });
+  }
+};
+
+// GET /api/submissions/data/:problemId — the student's latest practice answer and its review.
+exports.latestDataAnswer = async (req, res) => {
+  try {
+    const problem = await resolveProblem(req.params.problemId);
+    if (!problem) return res.status(404).json({ error: 'not found' });
+    const list = await prisma.submission.findMany({
+      where: { userId: req.user.id, problemId: problem.id },
+      orderBy: { createdAt: 'desc' },
+    });
+    const latest = list.find((item) => !item.assignmentId && item.language === problem.type) || null;
+    if (!latest) return res.json({ submission: null });
+    return res.json({
+      submission: {
+        id: latest.id,
+        status: latest.status,
+        createdAt: latest.createdAt,
+        review: latest.review || null,
+        code: latest.code,
+      },
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({ error: 'Could not load your answer.' });
+  }
+};

@@ -118,21 +118,31 @@ function normalizeWebChecks(value) {
     .slice(0, 30);
 }
 
+// Data analytics questions: SQL (checked automatically against the admin's correct query),
+// Excel-style workbooks and dashboards (marked by an admin). All use the same CSV data tables.
+const DATA_TYPES = ['sql', 'excel', 'dashboard'];
+const dataTools = require('../../../data-tools.cjs');
+
+function isDataType(type) {
+  return DATA_TYPES.includes(type);
+}
+
 function problemType(problem) {
   if (problem?.type === 'web') return 'web';
+  if (isDataType(problem?.type)) return problem.type;
   if (problem?.type === 'theory' || (Array.isArray(problem?.options) && problem.options.length)) return 'theory';
   return 'coding';
 }
 
 function normalizeProblemPayload(input) {
   const rawType = String(input?.type || 'coding').trim().toLowerCase();
-  const type = rawType === 'theory' ? 'theory' : rawType === 'web' ? 'web' : 'coding';
+  const type = rawType === 'theory' ? 'theory' : rawType === 'web' ? 'web' : isDataType(rawType) ? rawType : 'coding';
   const title = String(input?.title || '').trim();
   const statement = String(input?.statement || input?.description || '').trim();
   const difficulty = normalizeDifficulty(input?.difficulty) || 'MEDIUM';
   const slugSource = String(input?.slug || title).trim();
   const number = normalizeProblemNumber(input?.number ?? input?.legacyId);
-  const defaultMarks = type === 'theory' ? 2 : 10;
+  const defaultMarks = type === 'theory' ? 2 : type === 'sql' ? 10 : type === 'coding' ? 10 : 20;
   const marks = Math.max(1, Number(input?.marks || defaultMarks));
 
   if (!title) {
@@ -173,6 +183,39 @@ function normalizeProblemPayload(input) {
       starterCode: { javascript: '', python: '', java: '' },
       testCases: [],
       constraints: normalizeStringArray(input?.constraints),
+      samples: [],
+    };
+    if (number !== null) payload.legacyId = number;
+    return payload;
+  }
+
+  if (isDataType(type)) {
+    const dataTables = dataTools.normalizeTables(input?.dataTables);
+    if (!dataTables.length) throw new Error('add at least one data table (a name and CSV data)');
+    const sqlSolution = String(input?.sqlSolution || '').trim().slice(0, 20000);
+    if (type === 'sql' && !sqlSolution) throw new Error('the correct SQL query is required for a SQL question');
+    const payload = {
+      type,
+      title,
+      slug,
+      fnName: null,
+      difficulty,
+      tags: normalizeStringArray(input?.tags),
+      acceptance: input?.acceptance ? String(input.acceptance).trim() : ({ sql: 'SQL', excel: 'Excel', dashboard: 'Dashboard' })[type],
+      statement,
+      dataTables,
+      sqlStarter: type === 'sql' ? String(input?.sqlStarter || '').slice(0, 20000) : '',
+      sqlSolution: type === 'sql' ? sqlSolution : '',
+      sqlOrderMatters: type === 'sql' ? Boolean(input?.sqlOrderMatters) : false,
+      rubric: String(input?.rubric || '').slice(0, 10000),
+      options: null,
+      correctAnswer: null,
+      explanation: input?.explanation ? String(input.explanation).trim() : null,
+      marks,
+      examples: [],
+      starterCode: { javascript: '', python: '', java: '' },
+      testCases: [],
+      constraints: [],
       samples: [],
     };
     if (number !== null) payload.legacyId = number;
@@ -264,7 +307,7 @@ function serializeProblem(problem, options = {}) {
     dbDifficulty: problem.difficulty,
     tags: problem.tags || [],
     acceptance: problem.acceptance || null,
-    marks: problem.marks || (type === 'theory' ? 2 : type === 'web' ? 20 : 10),
+    marks: problem.marks || (type === 'theory' ? 2 : type === 'web' || type === 'excel' || type === 'dashboard' ? 20 : 10),
     createdAt: problem.createdAt,
     updatedAt: problem.updatedAt,
   };
@@ -297,6 +340,17 @@ function serializeProblem(problem, options = {}) {
     if (!isCandidate) result.webSolution = Array.isArray(problem.webSolution) ? problem.webSolution : [];
   }
 
+  if (isDataType(type)) {
+    result.dataTables = Array.isArray(problem.dataTables) ? problem.dataTables : [];
+    result.sqlStarter = problem.sqlStarter || '';
+    result.sqlOrderMatters = Boolean(problem.sqlOrderMatters);
+    // The correct query and the marking guide are for staff only.
+    if (!isCandidate) {
+      result.sqlSolution = problem.sqlSolution || '';
+      result.rubric = problem.rubric || '';
+    }
+  }
+
   // Security: Candidate endpoints MUST NOT receive correctAnswer or explanation prior to submission
   if (!isCandidate) {
     result.correctAnswer = problem.correctAnswer || null;
@@ -308,6 +362,8 @@ function serializeProblem(problem, options = {}) {
 
 module.exports = {
   problemType,
+  isDataType,
+  DATA_TYPES,
   normalizeWebFiles,
   normalizeWebChecks,
   normalizeDifficulty,

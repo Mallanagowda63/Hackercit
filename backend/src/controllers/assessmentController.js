@@ -4,7 +4,8 @@ const { canAccessCollege } = require('../lib/collegeScope');
 const { inCurrentRun } = require('./testController');
 const { executeSubmission } = require('../lib/executionService');
 const { gradeWebProject, summarize: summarizeWeb } = require('../lib/webGrader');
-const { problemType, normalizeWebFiles } = require('../lib/problemHelpers');
+const { problemType, normalizeWebFiles, isDataType } = require('../lib/problemHelpers');
+const { gradeSqlAnswer, tools: dataTools } = require('../lib/sqlGrader');
 
 async function attachRankToResult(result, assignmentId) {
   if (!result || !assignmentId) return result;
@@ -154,6 +155,59 @@ async function scoreWebAnswer(problem, userId, latestSubmission, clientPayload, 
   };
 }
 
+// Marks for a data analytics question. SQL is checked automatically; Excel workbooks and
+// dashboards wait for an admin (0 marks and "Pending review" until then).
+function parseJson(value) {
+  if (value && typeof value === 'object') return value;
+  try { return JSON.parse(value || 'null'); } catch { return null; }
+}
+
+async function scoreDataAnswer(problem, type, examSubmission, clientPayload, maxMarks) {
+  const base = { questionId: problem.id, submissionId: examSubmission?.id || null, type, title: problem.title, statement: problem.statement, marks: maxMarks, language: type };
+  if (type === 'sql') {
+    const query = String(examSubmission ? examSubmission.code : (clientPayload.answer?.query ?? clientPayload.code ?? '')).slice(0, 20000);
+    const answered = Boolean(query.trim());
+    let passed = false;
+    let message = 'No query was submitted.';
+    if (examSubmission) {
+      passed = examSubmission.status === 'ACCEPTED';
+      message = examSubmission.results?.[0]?.message || (passed ? 'Result matches the expected result.' : 'Result does not match.');
+    } else if (answered) {
+      try {
+        const graded = await gradeSqlAnswer(problem, query);
+        passed = graded.passed;
+        message = graded.message;
+      } catch (error) {
+        console.error('Error checking a SQL answer during finishTest:', error);
+        message = 'The query could not be checked.';
+      }
+    }
+    const earnedMarks = passed ? maxMarks : 0;
+    return {
+      answered,
+      detail: { ...base, earnedMarks, autoMarks: earnedMarks, status: !answered ? 'No Submission' : passed ? 'ACCEPTED' : 'WRONG_ANSWER', submittedCode: query, message, testCasesPassed: passed ? 1 : 0, totalTestCases: 1 },
+    };
+  }
+  const raw = examSubmission ? parseJson(examSubmission.code) : (clientPayload.answer?.[type === 'excel' ? 'workbook' : 'dashboard'] || parseJson(clientPayload.code));
+  const answer = type === 'excel' ? dataTools.normalizeWorkbook(raw) : dataTools.normalizeDashboard(raw);
+  const answered = type === 'excel'
+    ? Boolean(raw) && answer.sheets.some((sheet) => Object.keys(sheet.cells).length)
+    : Boolean(raw) && (answer.charts.length > 0 || Boolean(answer.insights.trim()));
+  return {
+    answered,
+    detail: {
+      ...base,
+      earnedMarks: 0,
+      autoMarks: 0,
+      status: answered ? 'Pending review' : 'No Submission',
+      needsReview: answered,
+      submittedAnswer: answered ? answer : null,
+      testCasesPassed: 0,
+      totalTestCases: 0,
+    },
+  };
+}
+
 async function finalizeAssessment(assignment, userId, { theoryAnswers = {}, codingAnswers = {}, isAutoSubmit = false } = {}) {
     // Duplicate submission protection: if student already submitted this exam, return existing result
     const existingSubmission = await prisma.assessmentSubmission.findFirst({
@@ -204,7 +258,7 @@ async function finalizeAssessment(assignment, userId, { theoryAnswers = {}, codi
 
     const details = await Promise.all(orderedProblems.map(async (problem) => {
       const type = problemType(problem);
-      const maxMarks = problem.marks || (type === 'theory' ? 2 : type === 'web' ? 20 : 10);
+      const maxMarks = problem.marks || (type === 'theory' ? 2 : type === 'web' || type === 'excel' || type === 'dashboard' ? 20 : 10);
 
       if (type === 'theory') {
         theoryCount += 1;
@@ -254,6 +308,20 @@ async function finalizeAssessment(assignment, userId, { theoryAnswers = {}, codi
         if (web.answered) answeredCount += 1;
         codingScore += web.detail.earnedMarks;
         return web.detail;
+      }
+
+      if (isDataType(type)) {
+        codingCount += 1;
+        maxCodingScore += maxMarks;
+        // Only an answer submitted during this test counts; otherwise the autosaved answer is used.
+        const latest = latestSubmissionByProblem.get(problem.id);
+        const examSubmission = latest && latest.language === type && inCurrentRun(latest, assignment, 'createdAt') ? latest : null;
+        const data = await scoreDataAnswer(problem, type, examSubmission, (
+          codingAnswers[problem.id] || codingAnswers[problem.legacyId] || codingAnswers[String(problem.id)] || {}
+        ), maxMarks);
+        if (data.answered) answeredCount += 1;
+        codingScore += data.detail.earnedMarks;
+        return data.detail;
       }
 
       codingCount += 1;

@@ -8,6 +8,7 @@ function canEditProblem(user, problem) {
 }
 const NOT_YOUR_QUESTION = 'This question is shared by all colleges. Only the admin who added it (or the main admin) can change or delete it.';
 const { normalizeProblemPayload, serializeProblem, normalizeWebFiles, normalizeWebChecks } = require('../lib/problemHelpers');
+const { runSqlQuery, tools: sqlTools } = require('../lib/sqlGrader');
 const { isStaff } = require('../middleware/authMiddleware');
 const { gradeWebProject } = require('../lib/webGrader');
 const { clearProblemCache } = require('./submissionController');
@@ -136,12 +137,12 @@ exports.list = async (req, res) => {
       where.type = 'theory';
     } else if (typeParam === 'coding') {
       where.type = 'coding';
-    } else if (typeParam === 'web') {
-      where.type = 'web';
+    } else if (['web', 'sql', 'excel', 'dashboard'].includes(typeParam)) {
+      where.type = typeParam;
     } else if (!includeAll && typeParam !== 'all') {
-      // Default for student practice problems API: coding and web-project practice problems.
+      // Default for student practice problems API: coding, web-project and data analytics problems.
       // Admin/Exam MCQs (type === 'theory') are excluded from student practice listing
-      where.type = { in: ['coding', 'web'] };
+      where.type = { in: ['coding', 'web', 'sql', 'excel', 'dashboard'] };
     }
 
     const problems = await prisma.problem.findMany({
@@ -165,7 +166,9 @@ exports.list = async (req, res) => {
 exports.get = async (req, res) => {
   try {
     const { slug } = req.params;
-    const problem = await prisma.problem.findUnique({ where: { slug } });
+    let problem = await prisma.problem.findUnique({ where: { slug } });
+    // Data questions in reports are looked up by id.
+    if (!problem && /^[a-f0-9]{24}$/i.test(String(slug))) problem = await prisma.problem.findUnique({ where: { id: String(slug) } }).catch(() => null);
     if (!problem) return res.status(404).json({ error: 'not found' });
     return res.json({ problem: serializeProblem(problem, { includeContent: true, isCandidate: !isStaff(req.user) }) });
   } catch (err) {
@@ -188,9 +191,32 @@ exports.checkWebDraft = async (req, res) => {
   }
 };
 
+// POST /api/problems/data/run — runs a query on draft data tables (admin question editor).
+exports.runDataDraft = async (req, res) => {
+  try {
+    const tables = sqlTools.normalizeTables(req.body?.tables);
+    if (!tables.length) return res.status(400).json({ error: 'add at least one data table' });
+    return res.json(await runSqlQuery(tables, req.body?.query));
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: 'could not run the query' });
+  }
+};
+
+// A SQL question must have a correct query that actually runs on its tables.
+async function checkSqlQuestion(data) {
+  if (data.type !== 'sql') return null;
+  const outcome = await runSqlQuery(data.dataTables, data.sqlSolution);
+  if (outcome.error) return `The correct query fails on these tables: ${outcome.error}`;
+  if (!outcome.result) return 'The correct query must be a SELECT that returns a table.';
+  return null;
+}
+
 exports.create = async (req, res) => {
   try {
     const data = normalizeProblemPayload(req.body);
+    const sqlProblem = await checkSqlQuestion(data);
+    if (sqlProblem) return res.status(400).json({ error: sqlProblem });
     const problem = await createProblemWithAutoNumber({ ...data, createdById: String(req.user.id) });
     return res.status(201).json({ problem: serializeProblem(problem, { includeContent: true }) });
   } catch (err) {
@@ -225,6 +251,8 @@ exports.update = async (req, res) => {
       statement: req.body.statement ?? req.body.description ?? existing.statement,
     };
     const data = normalizeProblemPayload(merged);
+    const sqlProblem = await checkSqlQuestion(data);
+    if (sqlProblem) return res.status(400).json({ error: sqlProblem });
     const updated = await prisma.problem.update({ where: { id: existing.id }, data });
     clearProblemCache(existing.id);
     return res.json({ problem: serializeProblem(updated, { includeContent: true }) });
