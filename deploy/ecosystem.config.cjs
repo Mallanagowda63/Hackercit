@@ -10,6 +10,7 @@ module.exports = {
         HOST: "127.0.0.1",
         PORT: "3000",
         BACKEND_PORT: "4000",
+        BACKEND_HOST: "127.0.0.1",
       },
       max_memory_restart: "1500M",
       restart_delay: 3000,

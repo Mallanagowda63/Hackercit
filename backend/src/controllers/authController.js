@@ -7,7 +7,10 @@ const { sendEmail, isMailConfigured } = require('../lib/mailer');
 const { getBadgePresentation, syncBadgesForUsers, syncUserBadge } = require('../lib/badgeService');
 const { isSuperAdmin, filterByScope } = require('../lib/collegeScope');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'devsecret';
+const { getJwtSecret, text } = require('../lib/security');
+
+const MIN_PASSWORD_LENGTH = 8;
+const EMAIL_PATTERN = /^[^\s@<>"'()]+@[^\s@<>"'()]+\.[A-Za-z]{2,}$/;
 
 function normalizeRole(role) {
   const normalized = String(role || '').trim().toLowerCase();
@@ -74,7 +77,7 @@ async function sendVerificationEmail(user, token) {
 }
 
 function signToken(user) {
-  return jwt.sign({ sub: user.id, role: effectiveRole(user) }, JWT_SECRET, { expiresIn: process.env.JWT_EXPIRY || '7d' });
+  return jwt.sign({ sub: user.id, role: effectiveRole(user) }, getJwtSecret(), { expiresIn: process.env.JWT_EXPIRY || '7d' });
 }
 
 function getDuplicateField(error) {
@@ -155,8 +158,13 @@ function sendDatabaseConnectionError(res, error) {
 }
 
 exports.register = async (req, res) => {
-  const { email, password, name, role, usn, department, phone } = req.body;
+  const { name, role, usn, department, phone } = req.body || {};
+  const email = text(req.body?.email).trim().toLowerCase();
+  const password = text(req.body?.password);
   if (!email || !password) return res.status(400).json({ error: 'email+password required' });
+  if (email.length > 254 || !EMAIL_PATTERN.test(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
+  if (password.length < MIN_PASSWORD_LENGTH) return res.status(400).json({ error: `Use a password of at least ${MIN_PASSWORD_LENGTH} characters.` });
+  if (password.length > 200) return res.status(400).json({ error: 'Password is too long.' });
   try {
     const normalizedRole = normalizeRole(role);
     if (!normalizedRole) return res.status(400).json({ error: 'valid role required' });
@@ -165,9 +173,9 @@ exports.register = async (req, res) => {
       return res.status(403).json({ error: 'Sign up is for students only. The admin account is set up by the server.' });
     }
 
-    const trimmedName = String(name || '').trim();
-    const trimmedUsn = String(usn || '').trim();
-    const trimmedDepartment = String(department || '').trim();
+    const trimmedName = text(name).trim().slice(0, 120);
+    const trimmedUsn = text(usn).trim().slice(0, 40);
+    const trimmedDepartment = text(department).trim().slice(0, 120);
 
     if (!trimmedName) return res.status(400).json({ error: 'name required' });
     if (!trimmedDepartment) return res.status(400).json({ error: 'department required' });
@@ -232,7 +240,7 @@ exports.register = async (req, res) => {
 };
 
 exports.verifyEmail = async (req, res) => {
-  const { token } = req.query;
+  const token = text(req.query?.token);
   if (!token) return res.status(400).json({ error: 'token required' });
   try {
     const record = await prisma.verificationToken.findUnique({ where: { token } });
@@ -288,7 +296,9 @@ async function ensureDefaultAdmin() {
 exports.ensureDefaultAdmin = ensureDefaultAdmin;
 
 exports.login = async (req, res) => {
-  const { email, password, role } = req.body;
+  const email = text(req.body?.email);
+  const password = text(req.body?.password);
+  const role = text(req.body?.role);
   if (!email || !password) return res.status(400).json({ error: 'email+password required' });
   try {
     const envAdminEmail = getAdminEmail();
@@ -353,7 +363,7 @@ exports.me = async (req, res) => {
   if (!auth) return res.status(401).json({ error: 'auth required' });
   const token = auth.replace('Bearer ', '');
   try {
-    const payload = jwt.verify(token, JWT_SECRET);
+    const payload = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
     const user = await syncUserBadge(payload.sub);
     if (!user) return res.status(404).json({ error: 'not found' });
     return res.json({ user: serializeUser(user) });
@@ -363,7 +373,7 @@ exports.me = async (req, res) => {
 };
 
 exports.forgotPassword = async (req, res) => {
-  const { email } = req.body;
+  const email = text(req.body?.email).trim().toLowerCase();
   if (!email) return res.status(400).json({ error: 'email required' });
   const user = await prisma.user.findUnique({ where: { email } });
   if (!user) return res.json({ ok: true }); // don't reveal existence
@@ -376,8 +386,10 @@ exports.forgotPassword = async (req, res) => {
 };
 
 exports.resetPassword = async (req, res) => {
-  const { token, password } = req.body;
+  const token = text(req.body?.token);
+  const password = text(req.body?.password);
   if (!token || !password) return res.status(400).json({ error: 'token+password required' });
+  if (password.length < MIN_PASSWORD_LENGTH || password.length > 200) return res.status(400).json({ error: `Use a password of at least ${MIN_PASSWORD_LENGTH} characters.` });
   const record = await prisma.resetToken.findUnique({ where: { token } });
   if (!record || record.expiresAt < new Date()) return res.status(400).json({ error: 'invalid or expired' });
   const hashed = await bcrypt.hash(password, 10);

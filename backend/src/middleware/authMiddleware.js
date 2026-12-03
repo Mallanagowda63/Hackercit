@@ -2,14 +2,14 @@ const jwt = require('jsonwebtoken');
 const prisma = require('../prismaClient');
 const { effectiveRole } = require('../lib/adminConfig');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'devsecret';
+const { getJwtSecret } = require('../lib/security');
 
 async function requireAuth(req, res, next) {
   const auth = req.headers.authorization;
   if (!auth) return res.status(401).json({ error: 'auth required' });
   const token = auth.replace('Bearer ', '');
   try {
-    const payload = jwt.verify(token, JWT_SECRET);
+    const payload = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
     const user = await prisma.user.findUnique({ where: { id: payload.sub } });
     if (!user) return res.status(401).json({ error: 'invalid user' });
     // Only the ADMIN_EMAIL account keeps admin rights; any other ADMIN account acts as a student.
@@ -25,7 +25,7 @@ async function optionalAuth(req, res, next) {
   const auth = req.headers.authorization;
   if (!auth) return next();
   try {
-    const payload = jwt.verify(auth.replace('Bearer ', ''), JWT_SECRET);
+    const payload = jwt.verify(auth.replace('Bearer ', ''), getJwtSecret(), { algorithms: ['HS256'] });
     const user = await prisma.user.findUnique({ where: { id: payload.sub } });
     if (user) req.user = { ...user, role: effectiveRole(user) };
   } catch {

@@ -787,6 +787,14 @@ function dataAnswerIsEmpty(type, answer) {
 }
 
 // POST /api/submissions/data — { problemId, answer, submit, testId? }
+// True when the question is in a test that is running now for this student. Its expected result is
+// then never shown, even when the answer is checked outside the test screen.
+async function inLiveTestFor(user, problemId) {
+  const live = await prisma.testAssignment.findMany({ where: { status: 'LIVE' } });
+  return live.some((assignment) => (assignment.problemIds || []).map(String).includes(String(problemId))
+    && canAccessCollege(user, assignment.collegeId));
+}
+
 // SQL answers are checked right away against the question's correct query. Excel and dashboard
 // answers can only be submitted; an admin marks them.
 exports.dataAnswer = async (req, res) => {
@@ -828,7 +836,7 @@ exports.dataAnswer = async (req, res) => {
           message: graded.message,
           result: graded.result,
           // During a test the expected output is not shown.
-          expected: testId ? null : graded.expected,
+          expected: testId || await inLiveTestFor(req.user, problem.id) ? null : graded.expected,
         });
       } finally {
         slot.release();

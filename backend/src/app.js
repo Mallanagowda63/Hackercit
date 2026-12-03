@@ -11,6 +11,9 @@ const logger = pino({
   redact: ['req.headers.authorization', 'req.headers.cookie'],
 });
 const app = express();
+// Query values are plain text only (no ?a[b]=c objects), and Express does not announce itself.
+app.set('query parser', 'simple');
+app.disable('x-powered-by');
 
 app.use(express.json({ limit: '5mb' }));
 app.use(cors());

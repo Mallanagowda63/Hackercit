@@ -168,8 +168,7 @@ async function proxyBackendRequest(req, res, requestUrl) {
 
     sendJson(res, 502, {
       error: userMessage,
-      detail: error.message,
-      backendProxyBase,
+      ...(isProduction ? {} : { detail: error.message, backendProxyBase }),
     });
   }
 }
@@ -198,6 +197,15 @@ process.on("unhandledRejection", (reason) => {
 });
 
 createServer(async (req, res) => {
+  // Security headers: other sites cannot show this app inside a frame (clickjacking), browsers do
+  // not guess file types, and full addresses are not leaked to other sites.
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()");
+  if (String(req.headers["x-forwarded-proto"] || "").toLowerCase() === "https") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
   req.on("error", (err) => {
     console.error("Request socket error:", err?.message || err);
   });

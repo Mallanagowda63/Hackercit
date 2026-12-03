@@ -787,9 +787,11 @@ function loadPhoneDetector() {
 
 async function requestExecutionResult({ language, sourceCode, fnName, testCases }) {
   try {
+    // Running code needs the signed-in user's token.
+    const token = readStoredSession()?.token;
     const response = await fetchWithRetry(buildBackendApiUrl("/api/run"), {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify({
         language,
         sourceCode,
@@ -1553,9 +1555,43 @@ function saveWebPracticeDraft(problem, files) {
 }
 
 // Web question statements are written in simple Markdown: paragraphs, lists, headings, **bold**, `code`.
+// Question text written by admins and setters may contain HTML. Only formatting tags are kept:
+// scripts, event handlers (onerror=...), styles that load things and javascript: links are removed,
+// so a question can never run code in another user's browser.
+const SAFE_HTML_TAGS = new Set(["p", "div", "span", "br", "hr", "b", "strong", "i", "em", "u", "s", "sub", "sup", "small", "mark", "code", "pre", "kbd", "samp", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "dl", "dt", "dd", "table", "thead", "tbody", "tfoot", "tr", "th", "td", "caption", "a", "img", "section", "article", "figure", "figcaption"]);
+const SAFE_HTML_ATTRS = new Set(["href", "src", "alt", "title", "colspan", "rowspan", "align", "width", "height", "class", "start", "type"]);
+function safeHtml(html = "") {
+  const source = String(html || "");
+  if (!/[<&]/.test(source) || typeof DOMParser === "undefined") return source;
+  const doc = new DOMParser().parseFromString(`<body>${source}</body>`, "text/html");
+  const clean = (node) => {
+    [...node.childNodes].forEach((child) => {
+      if (child.nodeType === 3) return;
+      if (child.nodeType !== 1) { child.remove(); return; }
+      const tag = child.tagName.toLowerCase();
+      if (!SAFE_HTML_TAGS.has(tag)) {
+        // Unknown wrappers keep their text; dangerous elements go completely.
+        if (/^(script|style|iframe|object|embed|link|meta|base|form|input|button|textarea|select|svg|math|template|noscript|frame|frameset)$/.test(tag)) child.remove();
+        else { clean(child); child.replaceWith(...child.childNodes); }
+        return;
+      }
+      [...child.attributes].forEach((attr) => {
+        const name = attr.name.toLowerCase();
+        const value = attr.value.trim();
+        const isUrl = name === "href" || name === "src";
+        if (!SAFE_HTML_ATTRS.has(name) || (isUrl && !/^(https?:|mailto:|#|\/(?!\/)|data:image\/(png|jpe?g|gif|webp);)/i.test(value))) child.removeAttribute(attr.name);
+      });
+      if (tag === "a") { child.setAttribute("target", "_blank"); child.setAttribute("rel", "noopener noreferrer"); }
+      clean(child);
+    });
+  };
+  clean(doc.body);
+  return doc.body.innerHTML;
+}
+
 function webStatementHtml(text = "") {
   const source = String(text || "");
-  if (/^\s*<(p|div|h\d|ul|ol|section)\b/i.test(source)) return source;
+  if (/^\s*<(p|div|h\d|ul|ol|section)\b/i.test(source)) return safeHtml(source);
   const escape = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const inline = (value) => escape(value)
     .replace(/`([^`]+)`/g, "<code>$1</code>")
@@ -19528,7 +19564,7 @@ function CodingPlatform() {
                   </div>
                 )}
                 {!questionRepeatsTitle && (
-                  <div className="dv-ws-body" style={{ marginBottom:26 }} dangerouslySetInnerHTML={{ __html:isWebProblem || isDataProblem ? webStatementHtml(p.description) : p.description }} />
+                  <div className="dv-ws-body" style={{ marginBottom:26 }} dangerouslySetInnerHTML={{ __html:isWebProblem || isDataProblem ? webStatementHtml(p.description) : safeHtml(p.description) }} />
                 )}
                 {isDataProblem && (
                   <div style={{ marginBottom:24, display:"grid", gap:14 }}>
@@ -19620,7 +19656,7 @@ function CodingPlatform() {
                   <div style={{ marginTop:8 }}>
                     <div style={{ color:"#f2f2f2", fontSize:15, fontWeight:600, marginBottom:10 }}>Constraints</div>
                     <ul className="dv-ws-body" style={{ margin:0, paddingLeft:20, fontSize:14 }}>
-                      {p.constraints.map((c,i)=><li key={i} style={{ marginBottom:4 }} dangerouslySetInnerHTML={{ __html:c }} />)}
+                      {p.constraints.map((c,i)=><li key={i} style={{ marginBottom:4 }} dangerouslySetInnerHTML={{ __html:safeHtml(c) }} />)}
                     </ul>
                   </div>
                 )}

@@ -11,7 +11,10 @@ const MAX_PLAYGROUND_INPUT_LENGTH = 64 * 1024;
 
 exports.run = async (req, res) => {
   try {
-    const payload = await executeSubmission(req.body || {}, { priority: 10 });
+    // Only the test cases sent with the request are run. A question's stored (hidden) test cases are
+    // never loaded here, so their expected answers cannot be read through this endpoint.
+    const { problemId, problem_id: legacyProblemId, ...body } = req.body || {};
+    const payload = await executeSubmission(body, { priority: 10 });
     return res.status(200).json(payload);
   } catch (error) {
     const statusCode = error.statusCode || 502;

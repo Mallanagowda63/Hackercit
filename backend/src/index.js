@@ -5,8 +5,11 @@ const { autoSubmitPendingAttempts } = require('./controllers/assessmentControlle
 const port = process.env.PORT || 4000;
 const SCHEDULE_CHECK_MS = 5000;
 
-app.listen(port, () => {
-  logger.info({ port }, 'Backend listening');
+// BACKEND_HOST=127.0.0.1 (set in deploy/ecosystem.config.cjs) keeps the API reachable only through
+// the site itself, never directly from the internet.
+const host = process.env.BACKEND_HOST || undefined;
+app.listen(port, host, () => {
+  logger.info({ port, host: host || 'all' }, 'Backend listening');
 });
 
 // Scheduled tests go live (and notify students) on time even when nobody is browsing.
