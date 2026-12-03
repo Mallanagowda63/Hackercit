@@ -20,6 +20,25 @@ async function requireAuth(req, res, next) {
   }
 }
 
+// Like requireAuth, but a missing or bad token just means "not logged in" (req.user stays unset).
+async function optionalAuth(req, res, next) {
+  const auth = req.headers.authorization;
+  if (!auth) return next();
+  try {
+    const payload = jwt.verify(auth.replace('Bearer ', ''), JWT_SECRET);
+    const user = await prisma.user.findUnique({ where: { id: payload.sub } });
+    if (user) req.user = { ...user, role: effectiveRole(user) };
+  } catch {
+    // Treated as a visitor.
+  }
+  return next();
+}
+
+function isStaff(user) {
+  const role = String(user?.role || '').toUpperCase();
+  return role === 'ADMIN' || role === 'SETTER';
+}
+
 function requireRole(role) {
   return (req, res, next) => {
     if (!req.user) return res.status(401).json({ error: 'auth required' });
@@ -30,4 +49,4 @@ function requireRole(role) {
   };
 }
 
-module.exports = { requireAuth, requireRole };
+module.exports = { requireAuth, requireRole, optionalAuth, isStaff };

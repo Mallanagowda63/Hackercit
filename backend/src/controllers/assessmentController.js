@@ -3,6 +3,8 @@ const prisma = require('../prismaClient');
 const { canAccessCollege } = require('../lib/collegeScope');
 const { inCurrentRun } = require('./testController');
 const { executeSubmission } = require('../lib/executionService');
+const { gradeWebProject, summarize: summarizeWeb } = require('../lib/webGrader');
+const { problemType, normalizeWebFiles } = require('../lib/problemHelpers');
 
 async function attachRankToResult(result, assignmentId) {
   if (!result || !assignmentId) return result;
@@ -96,6 +98,62 @@ async function markAttemptSubmitted(assignmentId, userId) {
 }
 
 // Grades and stores a student's exam. Shared by the Submit button and the auto-submit job.
+function parseWebFiles(value) {
+  if (Array.isArray(value)) return normalizeWebFiles(value);
+  try { return normalizeWebFiles(JSON.parse(value || '[]')); } catch { return []; }
+}
+
+// Marks for a web-project question: from the student's last submitted check run, or, when they
+// never pressed Submit, by checking the files saved with their answers now.
+async function scoreWebAnswer(problem, userId, latestSubmission, clientPayload, maxMarks) {
+  let submission = latestSubmission && latestSubmission.language === 'web' ? latestSubmission : null;
+  let results = Array.isArray(submission?.results) ? submission.results : [];
+  let files = submission ? parseWebFiles(submission.code) : parseWebFiles(clientPayload.files || clientPayload.code);
+
+  if (!submission && files.length) {
+    try {
+      const graded = await gradeWebProject(files, problem.webChecks || []);
+      results = graded.results.map((item) => ({ ...item, input: item.label, expected: 'pass', actual: item.status }));
+      submission = await prisma.submission.create({
+        data: {
+          userId,
+          problemId: problem.id,
+          language: 'web',
+          code: JSON.stringify(files),
+          status: graded.status === 'ACCEPTED' ? 'ACCEPTED' : 'WRONG_ANSWER',
+          results,
+        },
+      });
+    } catch (error) {
+      console.error('Error checking a web answer during finishTest:', error);
+    }
+  }
+
+  const answered = files.length > 0;
+  const { earnedPoints, totalPoints, status } = summarizeWeb(results);
+  const earnedMarks = totalPoints > 0 ? Math.round((earnedPoints / totalPoints) * maxMarks * 100) / 100 : 0;
+  return {
+    answered,
+    detail: {
+      questionId: problem.id,
+      submissionId: submission?.id || null,
+      type: 'web',
+      title: problem.title,
+      statement: problem.statement,
+      marks: maxMarks,
+      earnedMarks,
+      autoMarks: earnedMarks,
+      status: !answered ? 'No Submission' : status,
+      submittedCode: JSON.stringify(files),
+      submittedFiles: files,
+      language: 'web',
+      checks: results.map((item) => ({ label: item.label, points: item.points, status: item.status, message: item.message || null })),
+      testCasesPassed: results.filter((item) => item.status === 'pass').length,
+      totalTestCases: results.length || (problem.webChecks || []).length,
+    },
+  };
+}
+
 async function finalizeAssessment(assignment, userId, { theoryAnswers = {}, codingAnswers = {}, isAutoSubmit = false } = {}) {
     // Duplicate submission protection: if student already submitted this exam, return existing result
     const existingSubmission = await prisma.assessmentSubmission.findFirst({
@@ -145,8 +203,8 @@ async function finalizeAssessment(assignment, userId, { theoryAnswers = {}, codi
     let answeredCount = 0;
 
     const details = await Promise.all(orderedProblems.map(async (problem) => {
-      const type = problem.type || (Array.isArray(problem.options) && problem.options.length ? 'theory' : 'coding');
-      const maxMarks = problem.marks || (type === 'theory' ? 2 : 10);
+      const type = problemType(problem);
+      const maxMarks = problem.marks || (type === 'theory' ? 2 : type === 'web' ? 20 : 10);
 
       if (type === 'theory') {
         theoryCount += 1;
@@ -182,6 +240,20 @@ async function finalizeAssessment(assignment, userId, { theoryAnswers = {}, codi
           explanation: problem.explanation || null,
           options: problem.options || [],
         };
+      }
+
+      if (type === 'web') {
+        codingCount += 1;
+        maxCodingScore += maxMarks;
+        // Only a Submit made during this test counts; a practice submission from before does not.
+        const latestWeb = latestSubmissionByProblem.get(problem.id);
+        const examSubmission = latestWeb && inCurrentRun(latestWeb, assignment, 'createdAt') ? latestWeb : null;
+        const web = await scoreWebAnswer(problem, userId, examSubmission, (
+          codingAnswers[problem.id] || codingAnswers[problem.legacyId] || codingAnswers[String(problem.id)] || {}
+        ), maxMarks);
+        if (web.answered) answeredCount += 1;
+        codingScore += web.detail.earnedMarks;
+        return web.detail;
       }
 
       codingCount += 1;
@@ -293,7 +365,7 @@ async function finalizeAssessment(assignment, userId, { theoryAnswers = {}, codi
         theoryAnswers,
         codingSubmissions: Object.fromEntries(
           orderedProblems
-            .filter((p) => (p.type || 'coding') === 'coding')
+            .filter((p) => problemType(p) !== 'theory')
             .map((p) => {
               const sub = latestSubmissionByProblem.get(p.id);
               const payload = codingAnswers[p.id] || codingAnswers[p.legacyId] || {};

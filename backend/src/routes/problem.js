@@ -11,14 +11,15 @@ const clearsProblemCaches = (req, res, next) => {
   });
   next();
 };
-const { requireAuth, requireRole } = require('../middleware/authMiddleware');
+const { requireAuth, requireRole, optionalAuth } = require('../middleware/authMiddleware');
 const { requireSuperAdmin: superAdminOnly } = require('../controllers/collegeController');
 
-router.get('/', controller.list);
+router.get('/', optionalAuth, controller.list);
+router.post('/web/check', requireAuth, requireRole('SETTER'), controller.checkWebDraft);
 router.post('/import', requireAuth, requireRole('ADMIN'), superAdminOnly, clearsProblemCaches, controller.importMany);
 router.post('/upload-mcq-pdf', requireAuth, requireRole('SETTER'), controller.uploadMcqPdf);
 router.post('/import-mcq-bulk', requireAuth, requireRole('SETTER'), clearsProblemCaches, controller.importBulkMcqs);
-router.get('/:slug', controller.get);
+router.get('/:slug', optionalAuth, controller.get);
 router.post('/', requireAuth, requireRole('SETTER'), clearsProblemCaches, controller.create);
 router.put('/:id', requireAuth, requireRole('SETTER'), clearsProblemCaches, controller.update);
 router.delete('/:id', requireAuth, requireRole('SETTER'), clearsProblemCaches, controller.remove);

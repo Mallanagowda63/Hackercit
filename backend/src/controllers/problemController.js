@@ -7,7 +7,9 @@ function canEditProblem(user, problem) {
   return isSuperAdmin(user) || (problem?.createdById && String(problem.createdById) === String(user?.id));
 }
 const NOT_YOUR_QUESTION = 'This question is shared by all colleges. Only the admin who added it (or the main admin) can change or delete it.';
-const { normalizeProblemPayload, serializeProblem } = require('../lib/problemHelpers');
+const { normalizeProblemPayload, serializeProblem, normalizeWebFiles, normalizeWebChecks } = require('../lib/problemHelpers');
+const { isStaff } = require('../middleware/authMiddleware');
+const { gradeWebProject } = require('../lib/webGrader');
 const { clearProblemCache } = require('./submissionController');
 
 function isDuplicateProblemError(error) {
@@ -121,7 +123,9 @@ exports.list = async (req, res) => {
     const typeParam = String(req.query.type || '').trim().toLowerCase();
     const includeAll = ['1', 'true', 'all'].includes(String(req.query.includeAll || req.query.all || '').toLowerCase());
 
-    const cacheKey = `${includeContent}|${typeParam}|${includeAll}`;
+    // Answers (MCQ correct options, web solutions and check scripts) go only to admins/setters.
+    const isCandidate = !isStaff(req.user);
+    const cacheKey = `${includeContent}|${typeParam}|${includeAll}|${isCandidate}`;
     const cached = problemListCache.get(cacheKey);
     if (cached && Date.now() - cached.builtAt < PROBLEM_LIST_CACHE_MS) {
       return res.json(cached.payload);
@@ -132,10 +136,12 @@ exports.list = async (req, res) => {
       where.type = 'theory';
     } else if (typeParam === 'coding') {
       where.type = 'coding';
+    } else if (typeParam === 'web') {
+      where.type = 'web';
     } else if (!includeAll && typeParam !== 'all') {
-      // Default for student practice problems API: ONLY return coding practice problems
+      // Default for student practice problems API: coding and web-project practice problems.
       // Admin/Exam MCQs (type === 'theory') are excluded from student practice listing
-      where.type = 'coding';
+      where.type = { in: ['coding', 'web'] };
     }
 
     const problems = await prisma.problem.findMany({
@@ -147,7 +153,7 @@ exports.list = async (req, res) => {
     });
 
     const payload = {
-      problems: problems.map((problem) => serializeProblem(problem, { includeContent })),
+      problems: problems.map((problem) => serializeProblem(problem, { includeContent, isCandidate })),
     };
     problemListCache.set(cacheKey, { builtAt: Date.now(), payload });
     return res.json(payload);
@@ -161,9 +167,24 @@ exports.get = async (req, res) => {
     const { slug } = req.params;
     const problem = await prisma.problem.findUnique({ where: { slug } });
     if (!problem) return res.status(404).json({ error: 'not found' });
-    return res.json({ problem: serializeProblem(problem, { includeContent: true }) });
+    return res.json({ problem: serializeProblem(problem, { includeContent: true, isCandidate: !isStaff(req.user) }) });
   } catch (err) {
     return sendProblemError(res, err);
+  }
+};
+
+// POST /api/problems/web/check — lets an admin try a web question's checks on any files
+// (the starter files, the reference solution...) before saving the question.
+exports.checkWebDraft = async (req, res) => {
+  try {
+    const files = normalizeWebFiles(req.body?.files);
+    const checks = normalizeWebChecks(req.body?.checks);
+    if (!files.length) return res.status(400).json({ error: 'add at least one file' });
+    if (!checks.length) return res.status(400).json({ error: 'add at least one check with a name and a script' });
+    return res.json(await gradeWebProject(files, checks));
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: 'could not run the checks' });
   }
 };
 

@@ -3,6 +3,8 @@ const { executeSubmission } = require('../lib/executionService');
 const { getBadgePresentation, resolveBadgeForSolvedCount, syncUserBadge } = require('../lib/badgeService');
 const { computeStreak, calendarFromCounts } = require('../lib/streakService');
 const { canAccessCollege, scopeCollegeId, collegeKey } = require('../lib/collegeScope');
+const { gradeWebProject } = require('../lib/webGrader');
+const { normalizeWebFiles } = require('../lib/problemHelpers');
 const LEVEL_LABELS = {
   0: 'No Submission',
   1: 'Easy',
@@ -478,6 +480,69 @@ exports.submit = async (req, res) => {
     return res.status(error.statusCode || 502).json({
       error: error.message || 'Unable to save submission right now.',
     });
+  }
+};
+
+// Checking a web project starts a small sandboxed process, so each student may run one
+// check at a time and a limited number per minute.
+const WEB_CHECKS_PER_MINUTE = 12;
+const webCheckUsage = new Map();
+
+function takeWebCheckSlot(userId) {
+  const now = Date.now();
+  const usage = webCheckUsage.get(userId) || { busy: false, times: [] };
+  usage.times = usage.times.filter((at) => now - at < 60000);
+  if (usage.busy) return { error: 'Your previous check is still running. Wait for it to finish.' };
+  if (usage.times.length >= WEB_CHECKS_PER_MINUTE) return { error: 'Too many checks in a minute. Wait a little and try again.' };
+  usage.busy = true;
+  usage.times.push(now);
+  webCheckUsage.set(userId, usage);
+  return { release: () => { usage.busy = false; } };
+}
+
+// POST /api/submissions/web — runs a web-project question's checks on the student's files.
+// With submit: true the answer is saved (it is what the test result uses).
+exports.webCheck = async (req, res) => {
+  const slot = takeWebCheckSlot(String(req.user.id));
+  if (slot.error) return res.status(429).json({ error: slot.error });
+  try {
+    const problem = await resolveProblem(req.body?.problemId);
+    if (!problem || problem.type !== 'web') return res.status(404).json({ error: 'web project question not found' });
+    const files = normalizeWebFiles(req.body?.files);
+    if (!files.length) return res.status(400).json({ error: 'your project has no files' });
+
+    const graded = await gradeWebProject(files, problem.webChecks || []);
+    const tests = graded.results.map((item) => ({ ...item, input: item.label, expected: 'pass', actual: item.status }));
+    let submission = null;
+    if (req.body?.submit) {
+      submission = await prisma.submission.create({
+        data: {
+          userId: req.user.id,
+          problemId: problem.id,
+          language: 'web',
+          code: JSON.stringify(files),
+          status: graded.status === 'ACCEPTED' ? 'ACCEPTED' : 'WRONG_ANSWER',
+          results: tests,
+        },
+      });
+      await syncUserBadge(req.user.id);
+    }
+
+    return res.json({
+      submitted: Boolean(submission),
+      submissionId: submission?.id || null,
+      status: graded.status,
+      passed: graded.status === 'ACCEPTED',
+      earnedPoints: graded.earnedPoints,
+      totalPoints: graded.totalPoints,
+      results: graded.results,
+      logs: graded.logs,
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({ error: 'Could not check your project right now. Try again.' });
+  } finally {
+    slot.release();
   }
 };
 

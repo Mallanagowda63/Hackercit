@@ -457,6 +457,74 @@ exports.getStudentDetailReport = async (req, res) => {
   }
 };
 
+// POST /api/admin/reports/tests/:testId/students/:studentId/marks — the admin changes the marks
+// a student got for one question (for example after looking at a web project). Totals, the
+// percentage and the student's attempt are updated to match.
+exports.adjustQuestionMarks = async (req, res) => {
+  try {
+    const { testId, studentId } = req.params;
+    const questionId = String(req.body?.questionId || '');
+    const assignment = await prisma.testAssignment.findUnique({ where: { id: testId } });
+    if (!assignment || !canAccessCollege(req.user, assignment.collegeId)) {
+      return res.status(404).json({ error: 'Assessment not found.' });
+    }
+    const user = await prisma.user.findUnique({ where: { id: studentId }, select: { id: true, collegeId: true } });
+    if (!user || !canAccessCollege(req.user, user.collegeId)) {
+      return res.status(404).json({ error: 'Student not found.' });
+    }
+    const submission = await prisma.assessmentSubmission.findFirst({
+      where: { assignmentId: testId, userId: studentId },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!submission) return res.status(404).json({ error: 'No submission found for this student on this test.' });
+
+    const details = submission.details && typeof submission.details === 'object' ? submission.details : {};
+    const questions = Array.isArray(details.questions) ? details.questions : [];
+    const index = questions.findIndex((question) => String(question.questionId) === questionId);
+    if (index < 0) return res.status(404).json({ error: 'That question is not in this submission.' });
+
+    const question = questions[index];
+    const maxMarks = Number(question.marks) || 0;
+    const marks = Number(req.body?.marks);
+    if (!Number.isFinite(marks) || marks < 0 || marks > maxMarks) {
+      return res.status(400).json({ error: `Marks must be between 0 and ${maxMarks}.` });
+    }
+
+    const updatedQuestion = {
+      ...question,
+      autoMarks: question.autoMarks ?? question.earnedMarks,
+      earnedMarks: Math.round(marks * 100) / 100,
+      adjusted: true,
+      adjustedAt: new Date().toISOString(),
+      adjustedBy: req.user.email || String(req.user.id),
+    };
+    const nextQuestions = questions.map((item, i) => (i === index ? updatedQuestion : item));
+    const sum = (items) => Math.round(items.reduce((total, item) => total + (Number(item.earnedMarks) || 0), 0) * 100) / 100;
+    const theoryScore = sum(nextQuestions.filter((item) => item.type === 'theory'));
+    const codingScore = sum(nextQuestions.filter((item) => item.type !== 'theory'));
+    const totalScore = Math.round((theoryScore + codingScore) * 100) / 100;
+    const maxScore = Number(submission.maxScore) || 0;
+    const percentage = maxScore > 0 ? Math.round((totalScore / maxScore) * 10000) / 100 : 0;
+
+    await prisma.assessmentSubmission.update({
+      where: { id: submission.id },
+      data: { details: { ...details, questions: nextQuestions }, theoryScore, codingScore, totalScore, percentage },
+    });
+    const attempt = await prisma.testAttempt.findFirst({
+      where: { assignmentId: testId, userId: studentId },
+      orderBy: { startedAt: 'desc' },
+    });
+    if (attempt) {
+      await prisma.testAttempt.update({ where: { id: attempt.id }, data: { score: totalScore, percentage } });
+    }
+
+    return res.json({ question: updatedQuestion, totalScore, maxScore, percentage, theoryScore, codingScore });
+  } catch (error) {
+    console.error('Error in adjustQuestionMarks:', error);
+    return res.status(500).json({ error: 'Could not change the marks.' });
+  }
+};
+
 // GET /api/admin/reports/submissions/:submissionId
 exports.getCodingSubmissionDetail = async (req, res) => {
   try {

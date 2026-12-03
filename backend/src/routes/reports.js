@@ -12,6 +12,7 @@ router.get('/tests/:testId', controller.getTestReport);
 router.get('/monitor/:testId', controller.getLiveMonitor);
 router.get('/students/:userId/activity', controller.getStudentActivity);
 router.get('/tests/:testId/students/:studentId', controller.getStudentDetailReport);
+router.post('/tests/:testId/students/:studentId/marks', controller.adjustQuestionMarks);
 router.get('/submissions/:submissionId', controller.getCodingSubmissionDetail);
 
 // Proctoring & Malpractice Reports

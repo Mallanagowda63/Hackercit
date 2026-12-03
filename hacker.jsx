@@ -474,13 +474,16 @@ function mapProblemRecord(problem) {
     fnName: problem.fnName || "",
     difficulty: problem.difficulty || "Medium",
     tags: Array.isArray(problem.tags) ? problem.tags : [],
-    acceptance: problem.acceptance || (type === "theory" ? "Theory MCQ" : "Custom"),
+    acceptance: problem.acceptance || (type === "theory" ? "Theory MCQ" : type === "web" ? "Web project" : "Custom"),
     description: problem.description || problem.statement || "",
     statement: problem.statement || problem.description || "",
     options: Array.isArray(problem.options) ? problem.options : [],
     correctAnswer: problem.correctAnswer || null,
     explanation: problem.explanation || null,
-    marks: problem.marks || (type === "theory" ? 2 : 10),
+    marks: problem.marks || (type === "theory" ? 2 : type === "web" ? 20 : 10),
+    webFiles: Array.isArray(problem.webFiles) ? problem.webFiles : [],
+    webChecks: Array.isArray(problem.webChecks) ? problem.webChecks : [],
+    webSolution: Array.isArray(problem.webSolution) ? problem.webSolution : [],
     examples: parseExamplesList(problem.examples?.length ? problem.examples : problem.samples),
     constraints: Array.isArray(problem.constraints) ? problem.constraints : [],
     starterCode: {
@@ -871,9 +874,99 @@ function validateCodeSyntax(code = "", language = "python") {
   };
 }
 
+// Line-by-line colouring for HTML: tags, attribute names, attribute values, comments.
+function highlightHtmlLine(line, C) {
+  const pieces = [];
+  const push = (text, color) => {
+    if (!text) return;
+    const last = pieces[pieces.length - 1];
+    if (last && last.color === color) last.text += text;
+    else pieces.push({ text, color });
+  };
+  let i = 0;
+  let inTag = false;
+  while (i < line.length) {
+    const rest = line.slice(i);
+    if (!inTag) {
+      if (rest.startsWith("<!--")) {
+        const end = rest.indexOf("-->");
+        const text = end === -1 ? rest : rest.slice(0, end + 3);
+        push(text, C.comment);
+        i += text.length;
+        continue;
+      }
+      const tag = rest.match(/^<\/?[A-Za-z!][\w:-]*/);
+      if (tag) {
+        push(tag[0].slice(0, tag[0][1] === "/" ? 2 : 1), C.comment);
+        push(tag[0].slice(tag[0][1] === "/" ? 2 : 1), C.keyword);
+        i += tag[0].length;
+        inTag = true;
+        continue;
+      }
+      const textRun = rest.match(/^[^<]+/);
+      push(textRun ? textRun[0] : rest[0], C.text);
+      i += textRun ? textRun[0].length : 1;
+      continue;
+    }
+    if (rest[0] === ">" || rest.startsWith("/>")) {
+      const text = rest[0] === ">" ? ">" : "/>";
+      push(text, C.comment);
+      i += text.length;
+      inTag = false;
+      continue;
+    }
+    if (rest[0] === '"' || rest[0] === "'") {
+      const end = rest.indexOf(rest[0], 1);
+      const text = end === -1 ? rest : rest.slice(0, end + 1);
+      push(text, C.string);
+      i += text.length;
+      continue;
+    }
+    const attr = rest.match(/^[A-Za-z_:@][\w:.-]*/);
+    if (attr) {
+      push(attr[0], C.fn);
+      i += attr[0].length;
+      continue;
+    }
+    push(rest[0], C.text);
+    i += 1;
+  }
+  return pieces.length ? pieces : [{ text: line, color: C.text }];
+}
+
+// Line-by-line colouring for CSS: selectors, properties, values, comments.
+function highlightCssLine(line, C) {
+  const trimmed = line.trim();
+  if (trimmed.startsWith("/*") || trimmed.startsWith("*")) return [{ text: line, color: C.comment }];
+  const pieces = [];
+  const push = (text, color) => { if (text) pieces.push({ text, color }); };
+  const declaration = line.match(/^(\s*)([\w-]+)(\s*:\s*)([^;{}]*)(;?)(.*)$/);
+  if (declaration && !/\{\s*$/.test(line)) {
+    push(declaration[1], C.text);
+    push(declaration[2], C.fn);
+    push(declaration[3], C.text);
+    const value = declaration[4];
+    value.split(/(\s+|,)/).forEach((part) => {
+      if (/^(#[0-9a-fA-F]{3,8}|-?\d+(\.\d+)?(px|rem|em|%|vh|vw|s|ms|deg|fr)?)$/.test(part)) push(part, C.number);
+      else if (/^["']/.test(part)) push(part, C.string);
+      else push(part, C.text);
+    });
+    push(declaration[5], C.text);
+    push(declaration[6], C.comment);
+    return pieces;
+  }
+  const braceAt = line.search(/[{}]/);
+  if (braceAt === -1) return [{ text: line, color: C.keyword }];
+  push(line.slice(0, braceAt), C.keyword);
+  push(line.slice(braceAt), C.text);
+  return pieces;
+}
+
 function highlightCodeLine(line = "", language = "javascript") {
   const C = { text: "#d4d4d4", keyword: "#9d8cf2", fn: "#e6c07b", string: "#8cc79b", number: "#e8a36a", comment: "#6b6b6b", literal: "#e8a36a" };
   if (!line) return [{ text: "", color: C.text }];
+  if (language === "html") return highlightHtmlLine(line, C);
+  if (language === "css") return highlightCssLine(line, C);
 
   const isPython = language === "python";
   // Lines inside a /** ... */ block (or Python docstring markers are left as normal text).
@@ -1164,7 +1257,7 @@ function CodeEditor({ value, onChange, language, onKeyDown, textareaRef, errorLi
   const inputRef = textareaRef || fallbackRef;
   const code = String(value || "");
   const lines = code.split("\n");
-  const indentUnit = language === "javascript" ? 2 : 4;
+  const indentUnit = ["javascript", "html", "css"].includes(language) ? 2 : 4;
   const guides = computeIndentGuides(lines, indentUnit);
   const currentLine = Math.min(activeLine, lines.length - 1);
   const containerRef = useRef(null);
@@ -1382,6 +1475,950 @@ function loadPlaygroundDraft() {
     return fallback;
   }
 }
+
+// ── WEB PROJECTS ─────────────────────────────────────────────────────────────
+// HTML / CSS / JS projects with an optional Express-style server.js. The runtime that runs them
+// (web-runtime.cjs, window.DevOrbitWeb) and the ready-made templates/questions
+// (web-presets.cjs, window.DevOrbitWebPresets) are shared with the server's automatic checker.
+const webRuntime = () => window.DevOrbitWeb || null;
+const webPresets = () => window.DevOrbitWebPresets || { templates: [], questions: [] };
+const WEB_FILE_NAME_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*\.(html|css|js|json)$/;
+
+function webFileLanguage(name = "") {
+  const ext = String(name).split(".").pop().toLowerCase();
+  if (ext === "html" || ext === "htm") return "html";
+  if (ext === "css") return "css";
+  if (ext === "js" || ext === "json" || ext === "mjs") return "javascript";
+  return "text";
+}
+
+function webFileBadge(name, files) {
+  const runtime = webRuntime();
+  const server = runtime ? runtime.serverEntry(runtime.normalizeFiles(files || [])) : null;
+  if (server && server.toLowerCase() === String(name).toLowerCase()) return ["API", "#4cb782"];
+  return { html: ["HTML", "#e8875a"], css: ["CSS", "#5b9bd5"], javascript: ["JS", "#e9c84a"] }[webFileLanguage(name)] || ["TXT", "#8e8e8e"];
+}
+
+function sortWebFiles(files = []) {
+  const rank = (file) => {
+    const name = file.name.toLowerCase();
+    if (name === "index.html") return 0;
+    const lang = webFileLanguage(name);
+    if (/(^|\/)(server|backend)/.test(name)) return 4;
+    return lang === "html" ? 1 : lang === "css" ? 2 : 3;
+  };
+  return [...files].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
+function cloneWebFiles(files) {
+  return (Array.isArray(files) ? files : []).map((file) => ({ name: String(file?.name || ""), code: String(file?.code ?? "") }));
+}
+
+// A web answer is stored as { files, code: JSON of the files, language: "web" }.
+function webFilesFromAnswer(answer) {
+  if (!answer) return null;
+  if (Array.isArray(answer.files) && answer.files.length) return cloneWebFiles(answer.files);
+  if (answer.code && (answer.language === "web" || String(answer.code).trim().startsWith("["))) {
+    try {
+      const parsed = JSON.parse(answer.code);
+      if (Array.isArray(parsed) && parsed.length) return cloneWebFiles(parsed);
+    } catch {}
+  }
+  return null;
+}
+
+// Practice drafts are kept in this browser so a half-built project survives a reload.
+const WEB_PRACTICE_DRAFT_PREFIX = "devorbit.webAnswer.";
+function loadWebPracticeDraft(problem) {
+  try {
+    const raw = localStorage.getItem(WEB_PRACTICE_DRAFT_PREFIX + (problem.dbId || problem.id));
+    const parsed = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed) && parsed.length ? cloneWebFiles(parsed) : null;
+  } catch {
+    return null;
+  }
+}
+function saveWebPracticeDraft(problem, files) {
+  try {
+    const key = WEB_PRACTICE_DRAFT_PREFIX + (problem.dbId || problem.id);
+    if (files) localStorage.setItem(key, JSON.stringify(files));
+    else localStorage.removeItem(key);
+  } catch {}
+}
+
+// Web question statements are written in simple Markdown: paragraphs, lists, headings, **bold**, `code`.
+function webStatementHtml(text = "") {
+  const source = String(text || "");
+  if (/^\s*<(p|div|h\d|ul|ol|section)\b/i.test(source)) return source;
+  const escape = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const inline = (value) => escape(value)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  let html = "";
+  let list = null;
+  let paragraph = [];
+  const flushParagraph = () => {
+    if (paragraph.length) html += `<p>${paragraph.map(inline).join("<br>")}</p>`;
+    paragraph = [];
+  };
+  const closeList = () => {
+    if (list) html += `</${list}>`;
+    list = null;
+  };
+  source.split("\n").forEach((raw) => {
+    const line = raw.replace(/\s+$/, "");
+    const heading = line.match(/^#{1,4}\s+(.*)$/);
+    const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+    const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (!line.trim()) { flushParagraph(); closeList(); return; }
+    if (heading) {
+      flushParagraph(); closeList();
+      html += `<h4 style="color:#f2f2f2;font-size:15px;margin:18px 0 8px">${inline(heading[1])}</h4>`;
+      return;
+    }
+    if (bullet || numbered) {
+      flushParagraph();
+      const tag = bullet ? "ul" : "ol";
+      if (list !== tag) { closeList(); html += `<${tag} style="padding-left:22px;margin:0 0 14px">`; list = tag; }
+      html += `<li style="margin-bottom:6px">${inline((bullet || numbered)[1])}</li>`;
+      return;
+    }
+    closeList();
+    paragraph.push(line);
+  });
+  flushParagraph();
+  closeList();
+  return html;
+}
+
+// Clicking into a preview frame moves focus out of the page itself, but the student has not left
+// the page. The frame reports its own focus, so leaving from inside it is still noticed.
+let webPreviewFocused = false;
+function pageFocusLost() {
+  return !document.hasFocus() && !webPreviewFocused;
+}
+
+function WebPreview({ files, reloadKey = 0, onConsole, allowNetwork = true }) {
+  const runtime = webRuntime();
+  const pageRef = useRef(null);
+  const serverRef = useRef(null);
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  const consoleRef = useRef(onConsole);
+  consoleRef.current = onConsole;
+  const storageRef = useRef({ local: {}, session: {} });
+  const serverState = useRef({ ready: false, queue: [], pending: new Map(), nextId: 1 });
+  const [where, setWhere] = useState({ page: "index.html", query: "", hash: "" });
+  const whereRef = useRef(where);
+  whereRef.current = where;
+  const [pageDoc, setPageDoc] = useState("");
+  const [serverDoc, setServerDoc] = useState("");
+  const pages = runtime ? runtime.pageNames(runtime.normalizeFiles(files)) : [];
+
+  const showPage = (target, html = null) => {
+    if (!runtime) return;
+    const list = html ? [...filesRef.current, { name: "__response__.html", code: html }] : filesRef.current;
+    const built = runtime.buildPage(list, html ? "__response__.html" : target.page, { query: target.query || "", hash: target.hash || "", storage: storageRef.current, allowNetwork });
+    webPreviewFocused = false;
+    setPageDoc(`${built}\n<!-- ${Date.now()} -->`);
+    setWhere({ page: target.page || "index.html", query: target.query || "", hash: target.hash || "" });
+  };
+
+  const startServer = () => {
+    if (!runtime) return;
+    const state = serverState.current;
+    state.pending.forEach((entry) => entry.resolve({ status: 503, headers: { "content-type": "text/plain" }, body: "The server restarted." }));
+    state.pending.clear();
+    state.queue = [];
+    state.ready = false;
+    setServerDoc(`${runtime.buildServerDocument(filesRef.current)}\n<!-- ${Date.now()} -->`);
+  };
+
+  const serverRequest = (request) => new Promise((resolve) => {
+    const state = serverState.current;
+    const id = state.nextId++;
+    const timer = setTimeout(() => {
+      state.pending.delete(id);
+      resolve({ status: 504, headers: { "content-type": "text/plain" }, body: "The server did not answer in time." });
+    }, 8000);
+    state.pending.set(id, { resolve: (value) => { clearTimeout(timer); resolve(value); } });
+    const send = () => serverRef.current?.contentWindow?.postMessage({ __devorbit: true, kind: "server-request", id, request }, "*");
+    if (state.ready) send();
+    else state.queue.push(send);
+  });
+
+  const navigate = async (target) => {
+    const known = runtime.pageNames(runtime.normalizeFiles(filesRef.current)).map((name) => name.toLowerCase());
+    const page = String(target.page || whereRef.current.page);
+    if ((target.method || "GET") === "GET" && known.includes(page.toLowerCase())) {
+      showPage({ page, query: target.query, hash: target.hash });
+      return;
+    }
+    const response = await serverRequest({
+      method: target.method || "GET",
+      path: `/${page}`,
+      query: target.query || "",
+      headers: target.contentType ? { "content-type": target.contentType } : {},
+      body: target.body || "",
+    });
+    const location = response.headers?.location;
+    if (location && response.status >= 300 && response.status < 400) {
+      const clean = String(location).replace(/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, "").replace(/^\//, "");
+      const [path, query = ""] = clean.split("?");
+      navigate({ page: path || "index.html", query: query ? `?${query}` : "", method: "GET" });
+      return;
+    }
+    const body = String(response.body ?? "");
+    const html = /^\s*</.test(body)
+      ? body
+      : `<!doctype html><html><body><pre style="font:14px/1.6 monospace;padding:16px;white-space:pre-wrap">${body.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))}</pre></body></html>`;
+    showPage({ page, query: target.query }, html);
+  };
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  const requestRef = useRef(serverRequest);
+  requestRef.current = serverRequest;
+
+  useEffect(() => {
+    const onMessage = (event) => {
+      const data = event.data;
+      if (!data || data.__devorbit !== true) return;
+      const pageWin = pageRef.current?.contentWindow;
+      const serverWin = serverRef.current?.contentWindow;
+      const state = serverState.current;
+      if (serverWin && event.source === serverWin) {
+        if (data.kind === "server-ready") {
+          state.ready = true;
+          const queued = state.queue;
+          state.queue = [];
+          queued.forEach((send) => send());
+        } else if (data.kind === "server-response") {
+          const entry = state.pending.get(data.id);
+          state.pending.delete(data.id);
+          if (entry) entry.resolve(data.response);
+        } else if (data.kind === "console") {
+          consoleRef.current?.({ source: "server", level: String(data.level || "log"), text: String(data.text ?? "") });
+        }
+        return;
+      }
+      if (!pageWin || event.source !== pageWin) return;
+      if (data.kind === "fetch") {
+        requestRef.current(data.request || {}).then((response) => {
+          pageRef.current?.contentWindow?.postMessage({ __devorbit: true, kind: "fetch-result", id: data.id, response }, "*");
+        });
+      } else if (data.kind === "console") {
+        consoleRef.current?.({ source: "page", level: String(data.level || "log"), text: String(data.text ?? "") });
+      } else if (data.kind === "storage") {
+        if (data.area === "local" || data.area === "session") {
+          storageRef.current = { ...storageRef.current, [data.area]: { ...(data.data || {}) } };
+        }
+      } else if (data.kind === "navigate") {
+        navigateRef.current(data.target || {});
+      } else if (data.kind === "focus") {
+        webPreviewFocused = Boolean(data.focused);
+        if (!data.focused) setTimeout(() => { if (pageFocusLost()) window.dispatchEvent(new Event("blur")); }, 150);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      webPreviewFocused = false;
+    };
+  }, []);
+
+  // Each reload restarts the server and reloads the page (data saved in localStorage stays).
+  useEffect(() => {
+    if (!runtime) return;
+    startServer();
+    const known = runtime.pageNames(runtime.normalizeFiles(filesRef.current)).map((name) => name.toLowerCase());
+    showPage(known.includes(whereRef.current.page.toLowerCase()) ? whereRef.current : { page: "index.html" });
+  }, [reloadKey]);
+
+  const restart = () => {
+    storageRef.current = { local: {}, session: {} };
+    startServer();
+    showPage({ page: "index.html" });
+    consoleRef.current?.({ source: "system", level: "info", text: "Restarted: server and saved data cleared." });
+  };
+
+  if (!runtime) {
+    return <div style={{ padding: 20, color: "#a3a3a3", fontSize: 14 }}>The preview could not load. Refresh the page and try again.</div>;
+  }
+
+  const barButton = { background: "transparent", border: "1px solid #333", color: "#d4d4d4", borderRadius: 6, padding: "4px 9px", fontSize: 12.5, cursor: "pointer", fontFamily: "inherit", flexShrink: 0 };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 10px", background: "#181818", borderBottom: "1px solid #262626", flexShrink: 0 }}>
+        <button type="button" onClick={() => showPage(whereRef.current)} title="Reload this page" aria-label="Reload page" style={{ ...barButton, padding: "4px 8px" }}>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg>
+        </button>
+        <div title="Address of the page in the preview" style={{ flex: 1, minWidth: 0, background: "#111", border: "1px solid #262626", borderRadius: 6, padding: "4px 10px", fontFamily: "'IBM Plex Mono','JetBrains Mono',monospace", fontSize: 12.5, color: "#a3a3a3", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          localhost:3000/<span style={{ color: "#ececec" }}>{where.page}</span>{where.query}
+        </div>
+        {pages.length > 1 && (
+          <select value={pages.find((name) => name.toLowerCase() === where.page.toLowerCase()) || ""} onChange={(e) => showPage({ page: e.target.value })} aria-label="Open page"
+            style={{ background: "#111", border: "1px solid #333", color: "#ececec", borderRadius: 6, padding: "4px 6px", fontSize: 12.5, fontFamily: "inherit", maxWidth: 140 }}>
+            {!pages.some((name) => name.toLowerCase() === where.page.toLowerCase()) && <option value="">{where.page}</option>}
+            {pages.map((name) => <option key={name} value={name}>{name}</option>)}
+          </select>
+        )}
+        <button type="button" onClick={restart} title="Restart the server and clear localStorage" style={barButton}>Restart</button>
+      </div>
+      <iframe
+        ref={pageRef}
+        data-devorbit-preview="page"
+        title="Project preview"
+        srcDoc={pageDoc}
+        sandbox="allow-scripts allow-forms allow-modals"
+        style={{ flex: 1, minHeight: 0, width: "100%", border: 0, background: "#ffffff" }}
+      />
+      <iframe ref={serverRef} title="Project server" srcDoc={serverDoc} sandbox="allow-scripts" tabIndex={-1} aria-hidden="true" style={{ display: "none" }} />
+    </div>
+  );
+}
+
+// Editor for a web project: file tabs, code editor, and a side panel with the live preview,
+// the console (page and server output) and, for questions, the checks and their results.
+function WebWorkbench({
+  files,
+  onChange,
+  readOnly = false,
+  canManageFiles = true,
+  checks = null,
+  checkResult = null,
+  isPhone = false,
+  isCompact = false,
+  toolbarExtra = null,
+  allowNetwork = true,
+}) {
+  const sorted = sortWebFiles(files || []);
+  const [activeName, setActiveName] = useState(sorted[0]?.name || "index.html");
+  const active = (files || []).find((file) => file.name === activeName) || sorted[0] || null;
+  const [rightTab, setRightTab] = useState("preview");
+  const [logs, setLogs] = useState([]);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [adding, setAdding] = useState(null);
+  const [renaming, setRenaming] = useState(null);
+  const [fileError, setFileError] = useState("");
+  const textareaRef = useRef(null);
+  const mono = "'IBM Plex Mono','JetBrains Mono',monospace";
+
+  const signature = (files || []).map((file) => `${file.name}\u0000${file.code}`).join("\u0001");
+  useEffect(() => {
+    const timer = setTimeout(() => { setLogs([]); setReloadKey((key) => key + 1); }, 800);
+    return () => clearTimeout(timer);
+  }, [signature]);
+  useEffect(() => { if (checkResult) setRightTab("checks"); }, [checkResult]);
+
+  const pushLog = (entry) => setLogs((prev) => [...prev.slice(-199), { ...entry, at: Date.now() }]);
+  const errorCount = logs.filter((entry) => entry.level === "error").length;
+
+  const setCode = (code) => {
+    if (readOnly || !active) return;
+    onChange((files || []).map((file) => (file.name === active.name ? { ...file, code } : file)));
+  };
+
+  const validName = (name, except = null) => {
+    const clean = String(name || "").trim();
+    if (!WEB_FILE_NAME_PATTERN.test(clean)) return "Use a name like page.html, style.css, app.js or data.json.";
+    if ((files || []).some((file) => file.name.toLowerCase() === clean.toLowerCase() && file.name !== except)) return "A file with that name already exists.";
+    return "";
+  };
+
+  const addFile = () => {
+    const name = String(adding || "").trim();
+    const problem = validName(name);
+    if (problem) { setFileError(problem); return; }
+    const lang = webFileLanguage(name);
+    const code = lang === "html"
+      ? `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8">\n  <title>${name.replace(/\.html$/i, "")}</title>\n  <link rel="stylesheet" href="style.css">\n</head>\n<body>\n\n</body>\n</html>\n`
+      : name.toLowerCase() === "server.js"
+        ? "const express = require(\"express\");\nconst app = express();\napp.use(express.json());\n\napp.get(\"/api/hello\", (req, res) => {\n  res.json({ message: \"Hello from the server\" });\n});\n\napp.listen(3000, () => console.log(\"Server running on port 3000\"));\n"
+        : "";
+    onChange([...(files || []), { name, code }]);
+    setActiveName(name);
+    setAdding(null);
+    setFileError("");
+  };
+
+  const renameFile = () => {
+    const name = String(renaming?.value || "").trim();
+    if (name === renaming.from) { setRenaming(null); return; }
+    const problem = validName(name, renaming.from);
+    if (problem) { setFileError(problem); return; }
+    onChange((files || []).map((file) => (file.name === renaming.from ? { ...file, name } : file)));
+    setActiveName(name);
+    setRenaming(null);
+    setFileError("");
+  };
+
+  const deleteFile = (name) => {
+    if (name.toLowerCase() === "index.html") return;
+    if (!window.confirm(`Delete ${name}? Its code will be lost.`)) return;
+    const next = (files || []).filter((file) => file.name !== name);
+    onChange(next);
+    setActiveName(sortWebFiles(next)[0]?.name || "index.html");
+  };
+
+  const onKeyDown = (e) => {
+    const ta = textareaRef.current;
+    if (!ta || readOnly || !active) return;
+    if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S")) {
+      e.preventDefault();
+      setReloadKey((key) => key + 1);
+      return;
+    }
+    const value = active.code;
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    const place = (next, caret) => {
+      setCode(next);
+      requestAnimationFrame(() => {
+        const target = textareaRef.current;
+        if (target) { target.selectionStart = caret; target.selectionEnd = caret; }
+      });
+    };
+    const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+    if (e.key === "Tab") {
+      e.preventDefault();
+      if (e.shiftKey) {
+        const removable = value.slice(lineStart, lineStart + 2).match(/^ {1,2}/);
+        if (removable) place(value.slice(0, lineStart) + value.slice(lineStart + removable[0].length), Math.max(lineStart, start - removable[0].length));
+        return;
+      }
+      place(`${value.slice(0, start)}  ${value.slice(end)}`, start + 2);
+      return;
+    }
+    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      const before = value.slice(lineStart, start);
+      const indent = before.match(/^\s*/)[0];
+      const opens = /[{[(]\s*$/.test(before) || (/<([a-zA-Z][\w-]*)(\s[^>]*)?>\s*$/.test(before) && !/<\/[^>]+>\s*$/.test(before) && !/<(br|hr|img|input|meta|link)\b/i.test(before.slice(before.lastIndexOf("<"))));
+      const after = value.slice(end);
+      const closes = /^\s*([}\])]|<\/)/.test(after);
+      if (opens && closes) {
+        const insert = `\n${indent}  \n${indent}`;
+        place(value.slice(0, start) + insert + after.replace(/^[ \t]+/, ""), start + indent.length + 3);
+      } else {
+        const insert = `\n${indent}${opens ? "  " : ""}`;
+        place(value.slice(0, start) + insert + value.slice(end), start + insert.length);
+      }
+    }
+  };
+
+  const resultFor = (check) => (checkResult?.results || []).find((item) => item.id === check.id || item.label === check.label) || null;
+  const tab = (id, label, badge = null) => (
+    <button type="button" key={id} onClick={() => setRightTab(id)} aria-pressed={rightTab === id}
+      style={{ background: "none", border: "none", borderBottom: `2px solid ${rightTab === id ? "#e8873a" : "transparent"}`, color: rightTab === id ? "#f2f2f2" : "#8e8e8e", fontFamily: "inherit", fontSize: 13.5, fontWeight: rightTab === id ? 600 : 400, padding: "12px 2px 10px", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+      {label}{badge}
+    </button>
+  );
+  const smallButton = { background: "transparent", border: "1px solid #333", color: "#d4d4d4", padding: "4px 9px", borderRadius: 6, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit", flexShrink: 0 };
+  const stacked = isPhone || isCompact;
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: stacked ? "minmax(0,1fr)" : "minmax(0,1.1fr) minmax(0,1fr)", gridTemplateRows: stacked ? "minmax(380px, 55vh) minmax(420px, 60vh)" : "minmax(0,1fr)", height: stacked ? "auto" : "100%", minHeight: 0, background: "#131313" }}>
+      {/* Files + editor */}
+      <div style={{ display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, borderRight: stacked ? "none" : "1px solid #222", borderBottom: stacked ? "1px solid #222" : "none" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 8px", borderBottom: "1px solid #222", background: "#151515", overflowX: "auto", flexShrink: 0, scrollbarWidth: "thin" }}>
+          {sorted.map((file) => {
+            const [badge, color] = webFileBadge(file.name, files);
+            const isActive = active && file.name === active.name;
+            if (renaming && renaming.from === file.name) {
+              return (
+                <input key={file.name} autoFocus value={renaming.value} onChange={(e) => { setRenaming({ ...renaming, value: e.target.value }); setFileError(""); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") renameFile(); if (e.key === "Escape") { setRenaming(null); setFileError(""); } }} onBlur={renameFile}
+                  aria-label="New file name" style={{ background: "#111", border: "1px solid #e8873a", color: "#ececec", borderRadius: 6, padding: "4px 8px", fontFamily: mono, fontSize: 12.5, width: 150 }} />
+              );
+            }
+            return (
+              <button type="button" key={file.name} onClick={() => setActiveName(file.name)}
+                onDoubleClick={() => { if (canManageFiles && !readOnly && file.name.toLowerCase() !== "index.html") setRenaming({ from: file.name, value: file.name }); }}
+                title={canManageFiles && !readOnly && file.name.toLowerCase() !== "index.html" ? "Double-click to rename" : file.name}
+                style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "5px 10px", borderRadius: 6, border: `1px solid ${isActive ? "#3a3a3a" : "transparent"}`, background: isActive ? "#202020" : "transparent", color: isActive ? "#f2f2f2" : "#a3a3a3", fontFamily: mono, fontSize: 12.5, cursor: "pointer", flexShrink: 0, whiteSpace: "nowrap" }}>
+                <span style={{ fontSize: 9.5, fontWeight: 700, color }}>{badge}</span>
+                {file.name}
+                {isActive && canManageFiles && !readOnly && file.name.toLowerCase() !== "index.html" && (
+                  <span role="button" tabIndex={0} aria-label={`Delete ${file.name}`} title="Delete file"
+                    onClick={(e) => { e.stopPropagation(); deleteFile(file.name); }}
+                    onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); deleteFile(file.name); } }}
+                    style={{ color: "#8e8e8e", marginLeft: 2, padding: "0 2px", lineHeight: 1 }}>×</span>
+                )}
+              </button>
+            );
+          })}
+          {canManageFiles && !readOnly && (adding !== null ? (
+            <input autoFocus value={adding} placeholder="name.html / .css / .js" onChange={(e) => { setAdding(e.target.value); setFileError(""); }}
+              onKeyDown={(e) => { if (e.key === "Enter") addFile(); if (e.key === "Escape") { setAdding(null); setFileError(""); } }}
+              onBlur={() => { if (!String(adding).trim()) { setAdding(null); setFileError(""); } }}
+              aria-label="New file name" style={{ background: "#111", border: "1px solid #e8873a", color: "#ececec", borderRadius: 6, padding: "4px 8px", fontFamily: mono, fontSize: 12.5, width: 170, flexShrink: 0 }} />
+          ) : (
+            <button type="button" onClick={() => setAdding("")} title="Add a file (page.html, style.css, app.js, server.js...)" style={{ ...smallButton, marginLeft: 4 }}>+ File</button>
+          ))}
+          {toolbarExtra && <div style={{ marginLeft: "auto", display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>{toolbarExtra}</div>}
+        </div>
+        {fileError && <div role="alert" style={{ color: "#ff8a8a", fontSize: 12.5, padding: "6px 12px", borderBottom: "1px solid #222" }}>{fileError}</div>}
+        <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "#141414" }}>
+          {active ? (
+            <CodeEditor
+              key={active.name}
+              value={active.code}
+              onChange={readOnly ? () => {} : setCode}
+              language={webFileLanguage(active.name)}
+              textareaRef={textareaRef}
+              suggestions={webFileLanguage(active.name) === "javascript" && !readOnly}
+              ariaLabel={`Code editor: ${active.name}`}
+              onKeyDown={onKeyDown}
+            />
+          ) : (
+            <div style={{ padding: 20, color: "#8e8e8e" }}>No files yet. Add index.html to start.</div>
+          )}
+        </div>
+      </div>
+
+      {/* Preview / console / checks */}
+      <div style={{ display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 18, padding: "0 14px", borderBottom: "1px solid #222", flexShrink: 0 }}>
+          {tab("preview", "Preview")}
+          {tab("console", "Console", logs.length ? <span style={{ fontSize: 11, padding: "1px 6px", borderRadius: 999, background: errorCount ? "rgba(229,87,95,0.18)" : "#262626", color: errorCount ? "#ff8a8a" : "#a3a3a3" }}>{errorCount || logs.length}</span> : null)}
+          {checks && checks.length > 0 && tab("checks", "Checks", checkResult ? <span style={{ fontSize: 11, padding: "1px 6px", borderRadius: 999, background: checkResult.status === "ACCEPTED" ? "rgba(76,183,130,0.18)" : "#262626", color: checkResult.status === "ACCEPTED" ? "#4cb782" : "#d4d4d4" }}>{(checkResult.results || []).filter((item) => item.status === "pass").length}/{(checkResult.results || []).length}</span> : null)}
+          <span style={{ marginLeft: "auto", fontSize: 12, color: "#6e6e6e" }}>{readOnly ? "Read only" : "Updates as you type"}</span>
+        </div>
+        <div style={{ flex: 1, minHeight: 0, display: rightTab === "preview" ? "flex" : "none", flexDirection: "column" }}>
+          <WebPreview files={files || []} reloadKey={reloadKey} onConsole={pushLog} allowNetwork={allowNetwork} />
+        </div>
+        {rightTab === "console" && (
+          <div aria-live="polite" style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "10px 14px", fontFamily: mono, fontSize: 12.5, lineHeight: 1.6, background: "#141414" }}>
+            {!logs.length && <div style={{ color: "#6b6b6b" }}>console.log output from your pages and server.js shows here.</div>}
+            {logs.map((entry, index) => (
+              <div key={index} style={{ display: "flex", gap: 10, padding: "3px 0", borderBottom: "1px solid #1c1c1c", color: entry.level === "error" ? "#ff8a8a" : entry.level === "warn" ? "#e9b84a" : "#d4d4d4" }}>
+                <span style={{ flexShrink: 0, width: 46, color: entry.source === "server" ? "#4cb782" : entry.source === "system" ? "#8e8e8e" : "#6aa8ff", fontSize: 11 }}>{entry.source === "server" ? "server" : entry.source === "system" ? "info" : "page"}</span>
+                <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", minWidth: 0 }}>{entry.text}</span>
+              </div>
+            ))}
+            {logs.length > 0 && <button type="button" onClick={() => setLogs([])} style={{ ...smallButton, marginTop: 10 }}>Clear</button>}
+          </div>
+        )}
+        {rightTab === "checks" && checks && (
+          <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "14px", background: "#141414", display: "grid", gap: 8, alignContent: "start" }}>
+            {checkResult?.error && (
+              <div role="alert" style={{ fontSize: 13.5, color: "#ff8a8a", padding: "10px 12px", border: "1px solid rgba(229,87,95,0.35)", borderRadius: 8, background: "rgba(229,87,95,0.06)" }}>{checkResult.error}</div>
+            )}
+            {checkResult && !checkResult.error && (
+              <div style={{ fontSize: 13.5, color: checkResult.status === "ACCEPTED" ? "#4cb782" : "#d4d4d4", marginBottom: 4 }}>
+                {checkResult.earnedPoints ?? 0} / {checkResult.totalPoints ?? 0} points · {(checkResult.results || []).filter((item) => item.status === "pass").length} of {(checkResult.results || []).length} checks passed
+                {checkResult.submitted && <span style={{ color: "#8e8e8e" }}> · saved as your answer</span>}
+              </div>
+            )}
+            {!checkResult && <div style={{ fontSize: 13, color: "#8e8e8e", marginBottom: 4 }}>Press <b style={{ color: "#d4d4d4" }}>Run checks</b> to see which requirements your project meets.</div>}
+            {checks.map((check) => {
+              const result = resultFor(check);
+              const passed = result?.status === "pass";
+              return (
+                <div key={check.id || check.label} style={{ border: `1px solid ${result ? (passed ? "rgba(76,183,130,0.35)" : "rgba(229,87,95,0.35)") : "#262626"}`, background: result ? (passed ? "rgba(76,183,130,0.06)" : "rgba(229,87,95,0.06)") : "#181818", borderRadius: 8, padding: "10px 12px" }}>
+                  <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+                    <span aria-hidden="true" style={{ width: 18, flexShrink: 0, color: result ? (passed ? "#4cb782" : "#ff8a8a") : "#5c5c5c", fontWeight: 700 }}>{result ? (passed ? "✓" : "✗") : "○"}</span>
+                    <span style={{ flex: 1, fontSize: 13.5, color: "#ececec", lineHeight: 1.5 }}>{check.label}</span>
+                    <span style={{ fontFamily: mono, fontSize: 12, color: "#8e8e8e", flexShrink: 0 }}>{check.points || 0} pts</span>
+                  </div>
+                  {result && !passed && result.message && <div style={{ marginTop: 6, marginLeft: 28, fontSize: 12.5, color: "#ffb0b0", lineHeight: 1.5 }}>{result.message}</div>}
+                </div>
+              );
+            })}
+            {checkResult?.logs?.some((entry) => entry.level === "error") && (
+              <div style={{ marginTop: 6, fontSize: 12.5, color: "#e9b84a" }}>
+                Errors while checking: {checkResult.logs.filter((entry) => entry.level === "error").slice(0, 3).map((entry) => entry.text).join(" · ")}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Snippets for writing checks. Each check is a short script; it passes unless expect(...) fails.
+const WEB_CHECK_SNIPPETS = [
+  { label: "Element exists", script: "expect(exists('#loginForm'), 'Add a form with id \"loginForm\"');" },
+  { label: "Message after submitting", script: "await fill('#email', 'student@college.edu');\nawait submit('#loginForm');\nexpect(text('#message') === 'Login successful', 'Expected \"Login successful\", got \"' + text('#message') + '\"');" },
+  { label: "API returns a status", script: "const r = await api('POST', '/api/login', { email: 'a@b.com', password: 'wrong' });\nexpect(r.status === 401, 'Wrong password should return 401, got ' + r.status);" },
+  { label: "Goes to another page", script: "await fill('#email', 'asha@college.edu');\nawait fill('#password', 'asha@123');\nawait click('button[type=submit]');\nexpect(page() === 'dashboard.html', 'Should open dashboard.html, now on ' + page());" },
+  { label: "Saved in localStorage", script: "await click('#addBtn');\nexpect(storage.local.tasks, 'Save the tasks in localStorage under \"tasks\"');" },
+  { label: "CSS style", script: "expect(css('#message', 'color') === 'rgb(198, 40, 40)', 'The message should be red');" },
+];
+
+const WEB_CHECK_HELP = [
+  ["exists(sel) / count(sel)", "is there an element / how many"],
+  ["text(sel?) / value(sel) / attr(sel, name)", "text of an element (or the page), an input's value, an attribute"],
+  ["css(sel, prop) / visible(sel)", "computed style (colors as rgb(...)), whether it is shown"],
+  ["await fill(sel, v) / click(sel) / submit(sel)", "type into an input, click, submit a form (waits for fetch calls and page changes)"],
+  ["await press(sel, key) / wait(ms) / waitFor(sel)", "keyboard, pause, wait for an element"],
+  ["await open('page.html')", "load a page (keeps localStorage, like a reload)"],
+  ["await api(method, path, body)", "call the student's server directly → { status, body }"],
+  ["page() / storage.local / calls / alerts / errors", "current page, saved data, fetch calls made, alert() texts, page errors"],
+  ["file(name) / hasServer()", "a file's source code / whether there is a server.js"],
+  ["expect(condition, message)", "fails the check with this message (shown to the student)"],
+];
+
+function WebQuestionModal({ open, problem, onClose, onSaved, api, isPhone }) {
+  const presets = webPresets();
+  const blank = () => {
+    const template = presets.templates.find((item) => item.id === "blank");
+    return {
+      title: "",
+      statement: "",
+      difficulty: "Medium",
+      marks: "20",
+      category: "Web",
+      files: cloneWebFiles(template?.files || [{ name: "index.html", code: "" }]),
+      solution: [],
+      checks: [{ id: "check-1", label: "", points: 5, script: "" }],
+    };
+  };
+  const [form, setForm] = useState(blank);
+  const [tab, setTab] = useState("details");
+  const [testResult, setTestResult] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    setTab("details");
+    setTestResult(null);
+    setError("");
+    if (problem) {
+      setForm({
+        title: problem.title || "",
+        statement: problem.statement || problem.description || "",
+        difficulty: problem.difficulty || "Medium",
+        marks: String(problem.marks || 20),
+        category: (problem.tags || []).find((tag) => !["Web", "Custom"].includes(tag)) || "Web",
+        files: cloneWebFiles(problem.webFiles),
+        solution: cloneWebFiles(problem.webSolution),
+        checks: (problem.webChecks || []).map((check, index) => ({ id: check.id || `check-${index + 1}`, label: check.label || "", points: Number(check.points) || 0, script: check.script || "" })),
+      });
+    } else {
+      setForm(blank());
+    }
+  }, [open, problem]);
+
+  if (!open) return null;
+
+  const update = (changes) => setForm((prev) => ({ ...prev, ...changes }));
+  const applyPreset = (id) => {
+    const preset = presets.questions.find((item) => item.id === id);
+    if (!preset) return;
+    if ((form.title || form.statement) && !window.confirm(`Replace what you have written with "${preset.title}"?`)) return;
+    setForm({
+      title: preset.title,
+      statement: preset.statement,
+      difficulty: preset.difficulty,
+      marks: String(preset.marks),
+      category: preset.category || "Web",
+      files: cloneWebFiles(preset.files),
+      solution: cloneWebFiles(preset.solution),
+      checks: preset.checks.map((check) => ({ ...check })),
+    });
+    setTestResult(null);
+    setError("");
+  };
+  const setCheck = (index, changes) => update({ checks: form.checks.map((check, i) => (i === index ? { ...check, ...changes } : check)) });
+  const addCheck = (snippet) => {
+    const used = new Set(form.checks.map((check) => check.id));
+    let n = form.checks.length + 1;
+    while (used.has(`check-${n}`)) n += 1;
+    update({ checks: [...form.checks, { id: `check-${n}`, label: snippet && snippet.label !== "Blank" ? snippet.label : "", points: 5, script: snippet ? snippet.script : "" }] });
+  };
+  const totalPoints = form.checks.reduce((sum, check) => sum + (Number(check.points) || 0), 0);
+
+  const runTest = async (which) => {
+    const files = which === "solution" ? form.solution : form.files;
+    if (!files.length) { setError(which === "solution" ? "Add a reference solution first (Solution tab)." : "Add starter files first."); return; }
+    setBusy(which);
+    setError("");
+    try {
+      const data = await api("/api/problems/web/check", { method: "POST", body: JSON.stringify({ files, checks: form.checks }) });
+      setTestResult({ which, ...data });
+      setTab("checks");
+    } catch (err) {
+      setError(err.message || "Could not run the checks.");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const save = async () => {
+    const title = form.title.trim();
+    const statement = form.statement.trim();
+    const checks = form.checks.filter((check) => check.label.trim() && check.script.trim());
+    if (!title || !statement) { setError("Enter a title and the scenario (Details tab)."); setTab("details"); return; }
+    if (!form.files.some((file) => file.name.toLowerCase() === "index.html")) { setError("The starter files need an index.html."); setTab("starter"); return; }
+    if (!checks.length) { setError("Add at least one check with a name and a script."); setTab("checks"); return; }
+    const marks = Number(form.marks);
+    if (!Number.isFinite(marks) || marks <= 0) { setError("Marks must be a positive number."); setTab("details"); return; }
+    setBusy("save");
+    setError("");
+    try {
+      const targetId = problem ? (problem.dbId || problem.id) : null;
+      const data = await api(targetId ? `/api/problems/${targetId}` : "/api/problems", {
+        method: targetId ? "PUT" : "POST",
+        body: JSON.stringify({
+          type: "web",
+          title,
+          statement,
+          difficulty: form.difficulty,
+          marks,
+          tags: [form.category || "Web", "Web"].filter((tag, index, all) => all.indexOf(tag) === index),
+          webFiles: form.files,
+          webSolution: form.solution,
+          webChecks: checks.map((check) => ({ ...check, label: check.label.trim(), points: Number(check.points) || 0 })),
+          acceptance: "Web project",
+        }),
+      });
+      onSaved && onSaved(data.problem, Boolean(targetId));
+    } catch (err) {
+      setError(err.message || "Could not save the question.");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const input = { width: "100%", boxSizing: "border-box", background: "#111", border: "1px solid #2e2e2e", borderRadius: 8, padding: "10px 12px", color: "#ececec", fontFamily: "inherit", fontSize: 14, outline: "none" };
+  const label = { display: "block", fontSize: 12.5, color: "#a3a3a3", marginBottom: 6 };
+  const button = (kind = "default", disabled = false) => ({
+    background: kind === "primary" ? "#e8873a" : "transparent",
+    border: `1px solid ${kind === "primary" ? "#e8873a" : "#3a3a3a"}`,
+    color: kind === "primary" ? "#1a1009" : "#e0e0e0",
+    borderRadius: 8, padding: "8px 14px", fontFamily: "inherit", fontSize: 13.5, fontWeight: 600,
+    cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.6 : 1, whiteSpace: "nowrap",
+  });
+  const tabButton = (id, text) => (
+    <button type="button" key={id} onClick={() => setTab(id)} style={{ background: "none", border: "none", borderBottom: `2px solid ${tab === id ? "#e8873a" : "transparent"}`, color: tab === id ? "#f2f2f2" : "#8e8e8e", padding: "12px 2px 10px", fontFamily: "inherit", fontSize: 14, fontWeight: tab === id ? 600 : 400, cursor: "pointer" }}>{text}</button>
+  );
+  const resultFor = (check) => (testResult?.results || []).find((item) => item.id === check.id) || null;
+
+  return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 1300, background: "rgba(5,5,10,0.78)", display: "flex", alignItems: "stretch", justifyContent: "center", padding: isPhone ? 0 : 20 }} onClick={() => { if (!busy) onClose(); }}>
+      <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={problem ? "Edit web project question" : "New web project question"}
+        style={{ width: "min(1280px, 100%)", background: "#161616", color: "#ececec", border: "1px solid #2a2a2a", borderRadius: isPhone ? 0 : 14, display: "flex", flexDirection: "column", overflow: "hidden", fontFamily: "'IBM Plex Sans','Outfit',system-ui,sans-serif" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "14px 18px", borderBottom: "1px solid #262626", flexWrap: "wrap" }}>
+          <div style={{ fontSize: 17, fontWeight: 700 }}>{problem ? "Edit web project question" : "New web project question"}</div>
+          <span style={{ fontSize: 12.5, color: "#8e8e8e" }}>HTML · CSS · JS · Express server.js — marked automatically by checks</span>
+          <div style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "center" }}>
+            <select value="" onChange={(e) => applyPreset(e.target.value)} aria-label="Start from a ready-made question" style={{ ...input, width: "auto", padding: "8px 10px", fontSize: 13 }}>
+              <option value="">Start from a ready-made question…</option>
+              {presets.questions.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+            </select>
+            <button type="button" onClick={onClose} disabled={Boolean(busy)} aria-label="Close" style={{ ...button(), padding: "7px 11px" }}>✕</button>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 22, padding: "0 18px", borderBottom: "1px solid #262626", flexShrink: 0, overflowX: "auto" }}>
+          {tabButton("details", "1. Scenario")}
+          {tabButton("starter", `2. Starter files (${form.files.length})`)}
+          {tabButton("solution", `3. Reference solution${form.solution.length ? "" : " (optional)"}`)}
+          {tabButton("checks", `4. Checks (${form.checks.length} · ${totalPoints} pts)`)}
+        </div>
+
+        <div style={{ flex: 1, minHeight: 0, overflow: tab === "starter" || tab === "solution" ? "hidden" : "auto" }}>
+          {tab === "details" && (
+            <div style={{ padding: 20, display: "grid", gap: 16, maxWidth: 860 }}>
+              <div>
+                <label style={label} htmlFor="webq-title">Title</label>
+                <input id="webq-title" value={form.title} onChange={(e) => update({ title: e.target.value })} placeholder="Login Form with Validation" style={input} />
+              </div>
+              <div>
+                <label style={label} htmlFor="webq-statement">Scenario and requirements (students see this; Markdown **bold** and `code` work)</label>
+                <textarea id="webq-statement" value={form.statement} onChange={(e) => update({ statement: e.target.value })} rows={14}
+                  placeholder={"Scenario: ...\n\n1. A form with id `loginForm` ...\n2. ..."} style={{ ...input, fontFamily: "'IBM Plex Mono','JetBrains Mono',monospace", fontSize: 13, lineHeight: 1.6, resize: "vertical" }} />
+                <div style={{ fontSize: 12, color: "#6e6e6e", marginTop: 6 }}>Name the ids, classes, routes and exact messages the checks look for, so students know what to build.</div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: isPhone ? "1fr" : "repeat(3, minmax(0,1fr))", gap: 12 }}>
+                <div>
+                  <label style={label} htmlFor="webq-difficulty">Difficulty</label>
+                  <select id="webq-difficulty" value={form.difficulty} onChange={(e) => update({ difficulty: e.target.value })} style={input}>
+                    {["Easy", "Medium", "Hard"].map((level) => <option key={level} value={level}>{level}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label style={label} htmlFor="webq-marks">Marks in a test</label>
+                  <input id="webq-marks" type="number" min="1" value={form.marks} onChange={(e) => update({ marks: e.target.value })} style={input} />
+                </div>
+                <div>
+                  <label style={label} htmlFor="webq-category">Category</label>
+                  <input id="webq-category" value={form.category} onChange={(e) => update({ category: e.target.value })} placeholder="Web" style={input} />
+                </div>
+              </div>
+              <div style={{ fontSize: 12.5, color: "#8e8e8e", lineHeight: 1.6 }}>
+                A student's marks = test marks × (points of the checks they pass ÷ all check points). You can still change any student's marks in their report.
+              </div>
+            </div>
+          )}
+
+          {tab === "starter" && (
+            <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
+              <div style={{ padding: "8px 16px", fontSize: 12.5, color: "#8e8e8e", borderBottom: "1px solid #222" }}>What students start with. Leave parts for them to build. Add <code>server.js</code> for full-stack questions.</div>
+              <div style={{ flex: 1, minHeight: 0 }}>
+                <WebWorkbench files={form.files} onChange={(files) => update({ files })} isPhone={isPhone} checks={form.checks} checkResult={testResult?.which === "starter" ? testResult : null}
+                  toolbarExtra={<button type="button" onClick={() => runTest("starter")} disabled={Boolean(busy)} style={button("default", Boolean(busy))}>{busy === "starter" ? "Checking…" : "Run checks"}</button>} />
+              </div>
+            </div>
+          )}
+
+          {tab === "solution" && (
+            <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
+              <div style={{ padding: "8px 16px", fontSize: 12.5, color: "#8e8e8e", borderBottom: "1px solid #222", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                A working answer, never shown to students. Use it to make sure every check can pass.
+                {!form.solution.length && <button type="button" onClick={() => update({ solution: cloneWebFiles(form.files) })} style={button()}>Copy the starter files here</button>}
+              </div>
+              <div style={{ flex: 1, minHeight: 0 }}>
+                {form.solution.length ? (
+                  <WebWorkbench files={form.solution} onChange={(solution) => update({ solution })} isPhone={isPhone} checks={form.checks} checkResult={testResult?.which === "solution" ? testResult : null}
+                    toolbarExtra={<button type="button" onClick={() => runTest("solution")} disabled={Boolean(busy)} style={button("default", Boolean(busy))}>{busy === "solution" ? "Checking…" : "Run checks"}</button>} />
+                ) : (
+                  <div style={{ padding: 24, color: "#8e8e8e", fontSize: 14 }}>No reference solution yet.</div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === "checks" && (
+            <div style={{ padding: 18, display: "grid", gridTemplateColumns: isPhone ? "1fr" : "minmax(0,1fr) 320px", gap: 18, alignItems: "start" }}>
+              <div style={{ display: "grid", gap: 12 }}>
+                {testResult && (
+                  <div style={{ fontSize: 13.5, padding: "10px 12px", borderRadius: 8, border: "1px solid #2a2a2a", background: "#1a1a1a", color: testResult.status === "ACCEPTED" ? "#4cb782" : "#e9b84a" }}>
+                    Last run on the {testResult.which === "solution" ? "reference solution" : "starter files"}: {testResult.earnedPoints}/{testResult.totalPoints} points
+                    {testResult.which === "solution" && testResult.status !== "ACCEPTED" && " — every check should pass on the solution."}
+                  </div>
+                )}
+                {form.checks.map((check, index) => {
+                  const result = resultFor(check);
+                  return (
+                    <div key={check.id} style={{ border: `1px solid ${result ? (result.status === "pass" ? "rgba(76,183,130,0.4)" : "rgba(229,87,95,0.4)") : "#2a2a2a"}`, borderRadius: 10, padding: 12, background: "#1a1a1a", display: "grid", gap: 8 }}>
+                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <span style={{ color: result ? (result.status === "pass" ? "#4cb782" : "#ff8a8a") : "#5c5c5c", fontWeight: 700, width: 16 }}>{result ? (result.status === "pass" ? "✓" : "✗") : "○"}</span>
+                        <input value={check.label} onChange={(e) => setCheck(index, { label: e.target.value })} placeholder="What this check tests (students see this)" aria-label={`Check ${index + 1} name`} style={{ ...input, padding: "8px 10px" }} />
+                        <input type="number" min="0" value={check.points} onChange={(e) => setCheck(index, { points: e.target.value })} aria-label={`Check ${index + 1} points`} title="Points" style={{ ...input, padding: "8px 10px", width: 76, flexShrink: 0 }} />
+                        <span style={{ fontSize: 12, color: "#8e8e8e" }}>pts</span>
+                        <button type="button" onClick={() => update({ checks: form.checks.filter((_, i) => i !== index) })} aria-label={`Remove check ${index + 1}`} title="Remove" style={{ ...button(), padding: "6px 10px" }}>✕</button>
+                      </div>
+                      <textarea value={check.script} onChange={(e) => setCheck(index, { script: e.target.value })} rows={Math.min(10, Math.max(3, check.script.split("\n").length + 1))} spellCheck={false}
+                        aria-label={`Check ${index + 1} script`} placeholder="expect(exists('#loginForm'), 'Add a form with id loginForm');"
+                        style={{ ...input, fontFamily: "'IBM Plex Mono','JetBrains Mono',monospace", fontSize: 12.5, lineHeight: 1.55, resize: "vertical" }} />
+                      {result && result.status !== "pass" && <div style={{ fontSize: 12.5, color: "#ffb0b0" }}>{result.message}</div>}
+                    </div>
+                  );
+                })}
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  <span style={{ fontSize: 13, color: "#a3a3a3" }}>Add a check:</span>
+                  <button type="button" onClick={() => addCheck(null)} style={button()}>Blank</button>
+                  {WEB_CHECK_SNIPPETS.map((snippet) => <button type="button" key={snippet.label} onClick={() => addCheck(snippet)} style={button()}>{snippet.label}</button>)}
+                </div>
+              </div>
+              <div style={{ border: "1px solid #2a2a2a", borderRadius: 10, padding: 14, background: "#141414", fontSize: 12.5, lineHeight: 1.55, position: isPhone ? "static" : "sticky", top: 0 }}>
+                <div style={{ fontWeight: 600, color: "#ececec", marginBottom: 8 }}>Writing checks</div>
+                <div style={{ color: "#a3a3a3", marginBottom: 10 }}>Each check loads a fresh copy of the student's project (index.html and a fresh server), runs your script, and passes unless <code>expect</code> fails or an error happens.</div>
+                {WEB_CHECK_HELP.map(([name, text]) => (
+                  <div key={name} style={{ marginBottom: 7 }}>
+                    <code style={{ color: "#e9c84a", fontSize: 12 }}>{name}</code>
+                    <div style={{ color: "#8e8e8e" }}>{text}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: "flex", gap: 10, alignItems: "center", padding: "12px 18px", borderTop: "1px solid #262626", flexWrap: "wrap" }}>
+          {error ? <span role="alert" style={{ color: "#ff8a8a", fontSize: 13.5 }}>{error}</span> : <span style={{ color: "#8e8e8e", fontSize: 12.5 }}>Tip: run the checks on the reference solution (all should pass) and on the starter files (most should fail).</span>}
+          <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+            <button type="button" onClick={() => runTest("solution")} disabled={Boolean(busy) || !form.solution.length} style={button("default", Boolean(busy) || !form.solution.length)}>{busy === "solution" ? "Checking…" : "Test checks on solution"}</button>
+            <button type="button" onClick={save} disabled={Boolean(busy)} style={button("primary", Boolean(busy))}>{busy === "save" ? "Saving…" : problem ? "Save changes" : "Save question"}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Lets an admin replace the automatic marks for one question in a student's report.
+function QuestionMarksEditor({ question, onSave }) {
+  const [value, setValue] = useState(String(question.earnedMarks ?? 0));
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  useEffect(() => { setValue(String(question.earnedMarks ?? 0)); }, [question.earnedMarks]);
+  const save = async () => {
+    const marks = Number(value);
+    if (!Number.isFinite(marks) || marks < 0 || marks > Number(question.marks || 0)) {
+      setMessage(`Enter a number from 0 to ${question.marks}.`);
+      return;
+    }
+    setSaving(true);
+    setMessage("");
+    try {
+      await onSave(marks);
+      setMessage("Saved");
+    } catch (error) {
+      setMessage(error.message || "Could not save.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12, color: "#cbd5e1" }}>
+      <label htmlFor={`marks-${question.questionId}`}>Marks</label>
+      <input id={`marks-${question.questionId}`} type="number" min="0" max={question.marks} step="0.5" value={value}
+        onChange={(e) => { setValue(e.target.value); setMessage(""); }}
+        onKeyDown={(e) => { if (e.key === "Enter") save(); }}
+        style={{ width: 70, padding: "4px 8px", borderRadius: 6, border: "1px solid #334155", background: "#0f172a", color: "#f8fafc", fontSize: 12 }} />
+      <span>/ {question.marks}</span>
+      <button type="button" onClick={save} disabled={saving || String(question.earnedMarks ?? 0) === value}
+        style={{ padding: "4px 10px", fontSize: 11, fontWeight: 700, borderRadius: 6, border: "1px solid #4ade80", background: "rgba(74, 222, 128, 0.1)", color: "#4ade80", cursor: saving ? "wait" : "pointer", opacity: saving || String(question.earnedMarks ?? 0) === value ? 0.5 : 1 }}>
+        {saving ? "Saving…" : "Save marks"}
+      </button>
+      {question.adjusted && <span style={{ color: "#94a3b8" }}>Changed by an admin (automatic: {question.autoMarks ?? "–"})</span>}
+      {message && <span role="status" style={{ color: message === "Saved" ? "#4ade80" : "#f87171" }}>{message}</span>}
+    </div>
+  );
+}
+
+// Check results of a web answer, as stored in an exam report.
+function WebCheckList({ checks = [], dark = true }) {
+  if (!checks.length) return <div style={{ fontSize: 12.5, color: "#94a3b8" }}>No checks were run (nothing was submitted).</div>;
+  return (
+    <div style={{ display: "grid", gap: 5 }}>
+      {checks.map((check, index) => (
+        <div key={index} style={{ display: "flex", gap: 8, fontSize: 12.5, lineHeight: 1.5, color: dark ? "#cbd5e1" : "#374151" }}>
+          <span aria-hidden="true" style={{ width: 14, flexShrink: 0, fontWeight: 700, color: check.status === "pass" ? "#4ade80" : "#f87171" }}>{check.status === "pass" ? "✓" : "✗"}</span>
+          <span style={{ flex: 1 }}>
+            {check.label}
+            {check.status !== "pass" && check.message && <span style={{ color: "#94a3b8" }}> — {check.message}</span>}
+          </span>
+          <span style={{ color: "#94a3b8", flexShrink: 0 }}>{check.points ?? 0} pts</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Full-screen view of a student's web-project answer (files + live preview), for reports.
+function WebAnswerViewer({ open, title, files, checks, onClose, isPhone }) {
+  if (!open) return null;
+  return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 1300, background: "rgba(5,5,10,0.78)", display: "flex", padding: isPhone ? 0 : 20 }} onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={title}
+        style={{ flex: 1, background: "#161616", color: "#ececec", border: "1px solid #2a2a2a", borderRadius: isPhone ? 0 : 14, display: "flex", flexDirection: "column", overflow: "hidden", fontFamily: "'IBM Plex Sans','Outfit',system-ui,sans-serif" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid #262626" }}>
+          <div style={{ fontWeight: 700, fontSize: 15.5, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</div>
+          <button type="button" onClick={onClose} style={{ marginLeft: "auto", background: "transparent", border: "1px solid #3a3a3a", color: "#e0e0e0", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontFamily: "inherit" }}>Close</button>
+        </div>
+        <div style={{ flex: 1, minHeight: 0 }}>
+          <WebWorkbench files={files || []} onChange={() => {}} readOnly canManageFiles={false} checks={checks} checkResult={checks ? { results: checks, status: checks.every((item) => item.status === "pass") ? "ACCEPTED" : "PARTIAL", earnedPoints: checks.filter((item) => item.status === "pass").reduce((sum, item) => sum + (Number(item.points) || 1), 0), totalPoints: checks.reduce((sum, item) => sum + (Number(item.points) || 1), 0) } : null} isPhone={isPhone} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 
 // ── COLLEGES (main admin only) ───────────────────────────────────────────────
 // Lists every college with its admins and student count. The main admin adds colleges, gives each
@@ -2870,7 +3907,7 @@ function CodingPlatform() {
     { id: "students", label: "Students" },
     { id: "profile", label: "Profile" },
   ];
-  const questionCategories = ["DSA", "SQL", "OOP", "Python", "Other"];
+  const questionCategories = ["DSA", "SQL", "OOP", "Python", "Web", "Other"];
   const createDefaultQuestionUploadForm = () => ({
     type: "coding",
     title: "",
@@ -2976,6 +4013,10 @@ function CodingPlatform() {
   const [questionTypeFilter, setQuestionTypeFilter] = useState("All");
   const [editingProblemId, setEditingProblemId] = useState(null);
   const [deletingProblem, setDeletingProblem] = useState(null);
+  // Web project question editor: { problem } (null problem = new question), or null when closed.
+  const [webQuestionEditor, setWebQuestionEditor] = useState(null);
+  // A web-project answer opened full screen from a report: { title, files, checks }.
+  const [webAnswerView, setWebAnswerView] = useState(null);
   const [deletingQuestion, setDeletingQuestion] = useState(false);
   const [candidateTheoryAnswers, setCandidateTheoryAnswers] = useState({});
   const [candidateCodingAnswers, setCandidateCodingAnswers] = useState({});
@@ -3097,6 +4138,8 @@ function CodingPlatform() {
   const [problemNavigationSource, setProblemNavigationSource] = useState("catalog");
   const [lang, setLang]                       = useState("javascript");
   const [code, setCode]                       = useState("");
+  const [webFiles, setWebFiles]               = useState([]);
+  const [webCheckResult, setWebCheckResult]   = useState(null);
   const [activeTab, setActiveTab]             = useState("description");
   const [consoleTab, setConsoleTab]           = useState("testcase");
   const [runResult, setRunResult]             = useState(null);
@@ -3192,6 +4235,26 @@ function CodingPlatform() {
   const [playgroundDraft, setPlaygroundDraft] = useState(loadPlaygroundDraft);
   const [playgroundRunning, setPlaygroundRunning] = useState(false);
   const [playgroundResult, setPlaygroundResult] = useState(null);
+  // The IDE has two modes: "programs" (run code with stdin) and "web" (HTML/CSS/JS project with a live preview).
+  const [playgroundMode, setPlaygroundModeState] = useState(() => {
+    try { return localStorage.getItem("devorbit.ideMode") === "web" ? "web" : "programs"; } catch { return "programs"; }
+  });
+  const setPlaygroundMode = (mode) => {
+    setPlaygroundModeState(mode);
+    try { localStorage.setItem("devorbit.ideMode", mode); } catch {}
+  };
+  const [webIdeFiles, setWebIdeFilesState] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("devorbit.webIDE.v1") || "null");
+      if (Array.isArray(saved) && saved.length) return cloneWebFiles(saved);
+    } catch {}
+    const template = (window.DevOrbitWebPresets?.templates || [])[0];
+    return cloneWebFiles(template?.files || [{ name: "index.html", code: "<!DOCTYPE html>\n<html>\n<body>\n  <h1>Hello</h1>\n</body>\n</html>\n" }]);
+  });
+  const setWebIdeFiles = (files) => {
+    setWebIdeFilesState(files);
+    try { localStorage.setItem("devorbit.webIDE.v1", JSON.stringify(files)); } catch {}
+  };
   const [playgroundExplorerOpen, setPlaygroundExplorerOpen] = useState(() => typeof window === "undefined" || window.innerWidth > 900);
   const playgroundTextareaRef = useRef(null);
   const [adminChallenges, setAdminChallenges] = useState([]);
@@ -3685,7 +4748,9 @@ function CodingPlatform() {
       }
     };
 
-    const handleBlur = () => setScreenShield(true);
+    // Clicking into a web-project preview also blurs the window; only cover the screen when focus
+    // really left the page.
+    const handleBlur = () => setTimeout(() => { if (pageFocusLost()) setScreenShield(true); }, 120);
     const handleFocus = () => setScreenShield(false);
     const handleVisibilityChange = () => setScreenShield(document.hidden);
 
@@ -3954,7 +5019,9 @@ function CodingPlatform() {
 
     const handleBlur = () => {
       if (!armed) return;
-      handleViolation("WINDOW_BLUR", "You switched away from the test window.");
+      setTimeout(() => {
+        if (armed && pageFocusLost()) handleViolation("WINDOW_BLUR", "You switched away from the test window.");
+      }, 120);
     };
 
     const handleContestKeyDown = (e) => {
@@ -4402,7 +5469,12 @@ function CodingPlatform() {
     setProblemNavigationSource(navigationSource);
 
     const savedAns = candidateCodingAnswers[p.dbId] || candidateCodingAnswers[p.id] || candidateCodingAnswers[p.legacyId];
-    if (savedAns && savedAns.code) {
+    if (p.type === "web") {
+      const inExam = navigationSource === "contest" && contestEntered;
+      setWebFiles(webFilesFromAnswer(savedAns) || (!inExam && loadWebPracticeDraft(p)) || cloneWebFiles(p.webFiles));
+      setWebCheckResult(savedAns?.checkResult || null);
+      setCode("");
+    } else if (savedAns && savedAns.code) {
       setCode(savedAns.code);
       if (savedAns.language) setLang(savedAns.language);
     } else {
@@ -6632,7 +7704,94 @@ function CodingPlatform() {
   };
 
   // ── CORE RUN / SUBMIT ──────────────────────────────────────────────────────
+  // Keep the web project being edited: in an exam it becomes the saved (autosaved) answer, in
+  // practice it is kept in this browser.
+  useEffect(() => {
+    const problem = selectedProblem;
+    if (!problem || problem.type !== "web" || !webFiles.length) return;
+    const serialized = JSON.stringify(webFiles);
+    const isStarter = serialized === JSON.stringify(cloneWebFiles(problem.webFiles));
+    if (problemNavigationSource === "contest" && contestEntered) {
+      if (isStarter) return;
+      setCandidateCodingAnswers((prev) => {
+        const previous = prev[problem.dbId] || prev[problem.id] || {};
+        if (previous.code === serialized) return prev;
+        const entry = { ...previous, files: webFiles, code: serialized, language: "web" };
+        const next = { ...prev };
+        if (problem.id) next[problem.id] = entry;
+        if (problem.dbId) next[problem.dbId] = entry;
+        return next;
+      });
+    } else {
+      saveWebPracticeDraft(problem, isStarter ? null : webFiles);
+    }
+  }, [webFiles]);
+
+  // Web projects are marked by the server: each check loads the project in a browser-like
+  // sandbox and tests it. "Run checks" only shows the result; "Submit" also saves it.
+  const runWebChecks = async (isSubmit) => {
+    const p = selectedProblem;
+    if (!authToken || !currentUser || !currentUser.id) {
+      setAuthMode("login");
+      setAuthRole(DEFAULT_AUTH_ROLE);
+      setAuthModalOpen(true);
+      setWebCheckResult({ error: "Log in to check your project.", results: [] });
+      return;
+    }
+    if (isSubmit) setSubmitting(true); else setRunning(true);
+    const files = webFiles;
+    try {
+      const data = await performApiRequest("/api/submissions/web", {
+        method: "POST",
+        body: JSON.stringify({ problemId: String(p.dbId || p.id), files, submit: isSubmit }),
+      });
+      const results = Array.isArray(data.results) ? data.results : [];
+      const checkResult = { status: data.status, earnedPoints: data.earnedPoints, totalPoints: data.totalPoints, results, submitted: Boolean(data.submitted) };
+      setWebCheckResult({ ...checkResult, logs: data.logs || [] });
+      const maxMarks = p.marks || 20;
+      const marks = data.totalPoints ? Math.round((maxMarks * data.earnedPoints / data.totalPoints) * 100) / 100 : 0;
+      const passCount = results.filter((item) => item.status === "pass").length;
+      const allPassed = data.status === "ACCEPTED";
+      setCandidateCodingAnswers((prev) => {
+        const previous = prev[p.dbId] || prev[p.id] || {};
+        const entry = {
+          files,
+          code: JSON.stringify(files),
+          language: "web",
+          status: data.status,
+          testCasesPassed: passCount,
+          totalTestCases: results.length,
+          marks,
+          checkResult,
+          submitted: isSubmit ? true : Boolean(previous.submitted),
+        };
+        const next = { ...prev };
+        if (p.id) next[p.id] = entry;
+        if (p.dbId) next[p.dbId] = entry;
+        if (p.legacyId) next[p.legacyId] = entry;
+        return next;
+      });
+      const nextAttempted = new Set(attemptedProblems);
+      if (allPassed) {
+        nextAttempted.delete(p.id);
+        if (isSubmit) setSolved(new Set([...solved, p.id]));
+      } else {
+        nextAttempted.add(p.id);
+      }
+      setAttemptedProblems(nextAttempted);
+      if (isSubmit && isContestProblem) {
+        setContestSessionProgress({ ...contestSessionProgress, [p.id]: allPassed ? "accepted" : "rejected" });
+      }
+      if (isSubmit) await loadStudentPortalData(problemCatalog);
+    } catch (error) {
+      setWebCheckResult({ error: `${error.message || "Could not check your project."}${isSubmit ? " Your answer was not submitted." : ""}`, results: [] });
+    } finally {
+      if (isSubmit) setSubmitting(false); else setRunning(false);
+    }
+  };
+
   const simulateRun = async (isSubmit) => {
+    if (selectedProblem?.type === "web") return runWebChecks(isSubmit);
     if (isSubmit) setSubmitting(true); else setRunning(true);
     setConsoleOpen(true);
     setConsoleTab("result");
@@ -7034,7 +8193,8 @@ function CodingPlatform() {
   // Search matches the title or a topic; the topic chips narrow it further.
   const problemMatchesSearch = (p) => {
     const query = searchQuery.trim().toLowerCase();
-    if (filterTopic !== "All" && !(p.tags || []).includes(filterTopic)) return false;
+    if (filterTopic === "Web" && p.type === "web") { /* web projects always match the Web chip */ }
+    else if (filterTopic !== "All" && !(p.tags || []).includes(filterTopic)) return false;
     if (!query) return true;
     return p.title.toLowerCase().includes(query) || (p.tags || []).some((tag) => String(tag).toLowerCase().includes(query));
   };
@@ -7523,6 +8683,8 @@ function CodingPlatform() {
     const probType = problem.type || (Array.isArray(problem.options) && problem.options.length ? "theory" : "coding");
     const typeMatch = questionTypeFilter === "All"
       ? true
+      : questionTypeFilter === "web"
+      ? probType === "web"
       : questionTypeFilter === "theory"
       ? (probType === "theory" || (Array.isArray(problem.options) && problem.options.length > 0))
       : (probType === "coding" && (!Array.isArray(problem.options) || problem.options.length === 0));
@@ -7759,6 +8921,8 @@ function CodingPlatform() {
     problemCatalog.forEach((problem) => (problem.tags || []).forEach((tag) => tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1)));
     const topTopics = [...tagCounts.entries()].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]))).slice(0, isPhone ? 5 : 8).map(([tag]) => tag);
     if (filterTopic !== "All" && !topTopics.includes(filterTopic)) topTopics.push(filterTopic);
+    // Web projects always get their own chip so students can find them.
+    if (problemCatalog.some((problem) => problem.type === "web") && !topTopics.includes("Web")) topTopics.push("Web");
     const searchMatched = problemCatalog.filter(problemMatchesSearch);
     const diffTabs = ["All", "Easy", "Medium", "Hard"].map((label) => ({
       label,
@@ -7897,6 +9061,7 @@ function CodingPlatform() {
                 <span style={{ minWidth:0, display:"flex", gap:10, alignItems:"baseline" }}>
                   <span style={{ fontFamily:T.mono, color:T.muted, fontSize:14, flexShrink:0 }}>{problem.id}.</span>
                   <span style={{ color:T.text, fontSize:16, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{problem.title}</span>
+                  {problem.type === "web" && <span style={{ flexShrink:0, fontSize:11.5, fontWeight:600, padding:"2px 7px", borderRadius:4, color:"#5eead4", background:"rgba(45,212,191,0.12)", border:"1px solid rgba(45,212,191,0.3)" }}>Web project</span>}
                 </span>
                 {!isPhone && <span style={{ color:T.muted, fontSize:15, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{(problem.tags || []).slice(0, 3).join(", ") || "--"}</span>}
                 {!isPhone && <span style={{ fontFamily:T.mono, color:T.textSoft, fontSize:14, textAlign:"right" }}>{/%/.test(String(problem.acceptance || "")) ? problem.acceptance : "—"}</span>}
@@ -9658,7 +10823,7 @@ function CodingPlatform() {
         <div>
           <div style={S.adminSectionTitle}>Question Bank</div>
           <div style={{ color:ADMIN_THEME.textSecondary, fontSize:13 }}>
-            {displayedProblemBank.length} {questionTypeFilter === "theory" ? "Theory MCQ" : questionTypeFilter === "coding" ? "Coding" : "database"} questions
+            {displayedProblemBank.length} {questionTypeFilter === "theory" ? "Theory MCQ" : questionTypeFilter === "coding" ? "Coding" : questionTypeFilter === "web" ? "Web project" : "database"} questions
           </div>
         </div>
 
@@ -9712,7 +10877,27 @@ function CodingPlatform() {
             >
               📝 Theory MCQs ({problemBank.filter(p => (p.type || (Array.isArray(p.options) && p.options.length ? "theory" : "coding")) === "theory" || (Array.isArray(p.options) && p.options.length > 0)).length})
             </button>
+            <button
+              type="button"
+              onClick={() => setQuestionTypeFilter("web")}
+              style={{
+                padding:"4px 10px",
+                borderRadius:8,
+                fontSize:11,
+                fontWeight:700,
+                border:"none",
+                background:questionTypeFilter === "web" ? "#0d9488" : "transparent",
+                color:questionTypeFilter === "web" ? "#ffffff" : "#94a3b8",
+                cursor:"pointer",
+              }}
+            >
+              🌐 Web projects ({problemBank.filter(p => p.type === "web").length})
+            </button>
           </div>
+          <button type="button" onClick={() => setWebQuestionEditor({ problem: null })}
+            style={{ ...S.adminButton("default"), padding:"6px 12px", fontSize:12, fontWeight:700, color:"#0d9488", borderColor:"rgba(13, 148, 136, 0.4)" }}>
+            + Web project question
+          </button>
 
           <select value={questionCategoryFilter} onChange={(e)=>setQuestionCategoryFilter(e.target.value)} style={{ ...S.adminInput, width:120, padding:"6px 8px", fontSize:12 }}>
             {["All", ...questionCategories].map((category) => <option key={category}>{category}</option>)}
@@ -9746,13 +10931,13 @@ function CodingPlatform() {
                         letterSpacing: "0.06em",
                         padding: "2px 8px",
                         borderRadius: 999,
-                        background: isTheory ? "rgba(139, 92, 246, 0.14)" : "rgba(37, 99, 235, 0.14)",
-                        color: isTheory ? "#8b5cf6" : "#2563eb",
-                        border: `1px solid ${isTheory ? "rgba(139, 92, 246, 0.3)" : "rgba(37, 99, 235, 0.3)"}`,
+                        background: probType === "web" ? "rgba(13, 148, 136, 0.14)" : isTheory ? "rgba(139, 92, 246, 0.14)" : "rgba(37, 99, 235, 0.14)",
+                        color: probType === "web" ? "#0d9488" : isTheory ? "#8b5cf6" : "#2563eb",
+                        border: `1px solid ${probType === "web" ? "rgba(13, 148, 136, 0.3)" : isTheory ? "rgba(139, 92, 246, 0.3)" : "rgba(37, 99, 235, 0.3)"}`,
                         textTransform: "uppercase",
                       }}
                     >
-                      {isTheory ? "THEORY" : "CODING"}
+                      {probType === "web" ? "WEB PROJECT" : isTheory ? "THEORY" : "CODING"}
                     </span>
                     <span style={{ fontSize:11, color:ADMIN_THEME.textSecondary, fontWeight:700 }}>
                       {problem.marks || (isTheory ? 2 : 10)} pts
@@ -9780,7 +10965,7 @@ function CodingPlatform() {
                     {isSelected ? "Selected" : "Add"}
                   </button>
                   <button
-                    onClick={() => startEditQuestion(problem)}
+                    onClick={() => (probType === "web" ? setWebQuestionEditor({ problem }) : startEditQuestion(problem))}
                     style={{
                       ...S.adminButton("default"),
                       padding: "6px 12px",
@@ -9952,6 +11137,22 @@ function CodingPlatform() {
                 }}
               >
                 📝 Theory (MCQ) Question
+              </button>
+              <button
+                type="button"
+                onClick={() => setWebQuestionEditor({ problem: null })}
+                title="HTML / CSS / JS or full-stack project, marked by automatic checks"
+                style={{
+                  ...S.adminButton("default"),
+                  flex: 1,
+                  padding: "10px",
+                  fontWeight: 700,
+                  fontSize: 13,
+                  borderColor: "rgba(13, 148, 136, 0.45)",
+                  color: "#0d9488",
+                }}
+              >
+                🌐 Web Project Question
               </button>
             </div>
           </div>
@@ -10467,7 +11668,7 @@ function CodingPlatform() {
     const isContestProblem = problem && contestProblemSet.some((item) => sameValue(item.id, problem.id));
     const isTheory = problem && (problem.type === "theory" || (Array.isArray(problem.options) && problem.options.length > 0));
     const isStarterCode = problem && String(code || "").trim() === String(problem.starterCode?.[lang] || "").trim();
-    if (contestEntered && isContestProblem && !isTheory && String(code || "").trim() && !isStarterCode) {
+    if (contestEntered && isContestProblem && !isTheory && problem.type !== "web" && String(code || "").trim() && !isStarterCode) {
       const previous = codingAnswers[problem.dbId] || codingAnswers[problem.id] || {};
       if (previous.code !== code) {
         const entry = { ...previous, code, language: lang };
@@ -10550,6 +11751,7 @@ function CodingPlatform() {
 
     return (
       <div style={{ ...S.app, minHeight: "100vh" }}>
+        <WebAnswerViewer open={Boolean(webAnswerView)} title={webAnswerView?.title || ""} files={webAnswerView?.files || []} checks={webAnswerView?.checks || null} onClose={() => setWebAnswerView(null)} isPhone={isPhone} />
         <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Outfit:wght@400;500;600;700&family=Space+Grotesk:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
         <nav style={S.nav}>
           <span style={S.logo} onClick={() => { setAssessmentResult(null); setView("home"); }}>{"</> devOrbit"}</span>
@@ -10638,8 +11840,9 @@ function CodingPlatform() {
             <div style={{ display: "grid", gap: 14 }}>
               {questions.map((q, idx) => {
                 const isTheory = q.type === "theory";
-                const isSuccess = q.status === "Correct" || q.status === "Passed";
-                const isPartial = q.status === "Partial";
+                const isWeb = q.type === "web";
+                const isSuccess = q.status === "Correct" || q.status === "Passed" || q.status === "ACCEPTED";
+                const isPartial = q.status === "Partial" || q.status === "PARTIAL";
 
                 return (
                   <div
@@ -10656,7 +11859,7 @@ function CodingPlatform() {
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
                       <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
                         <span style={{ fontSize: 11, fontWeight: 800, padding: "3px 8px", borderRadius: 999, background: isTheory ? "rgba(139, 92, 246, 0.16)" : "rgba(37, 99, 235, 0.16)", color: isTheory ? "#c4b5fd" : "#93c5fd" }}>
-                          {isTheory ? "THEORY" : "CODING"}
+                          {isWeb ? "WEB PROJECT" : isTheory ? "THEORY" : "CODING"}
                         </span>
                         <span style={{ color: "#f5f6ff", fontWeight: 700, fontSize: 16 }}>
                           Q{idx + 1}. {q.title}
@@ -10672,11 +11875,23 @@ function CodingPlatform() {
                       </div>
                     </div>
 
-                    <div style={{ color: "#94a3b8", fontSize: 14, lineHeight: 1.6 }}>
-                      {q.statement}
-                    </div>
+                    {!isWeb && (
+                      <div style={{ color: "#94a3b8", fontSize: 14, lineHeight: 1.6 }}>
+                        {q.statement}
+                      </div>
+                    )}
 
-                    {isTheory ? (
+                    {isWeb ? (
+                      <div style={{ background: "#111827", padding: "14px", borderRadius: 12, display: "grid", gap: 10 }}>
+                        <WebCheckList checks={q.checks || []} />
+                        {(q.submittedFiles || []).length > 0 && (
+                          <button type="button" onClick={() => setWebAnswerView({ title: q.title, files: webFilesFromAnswer({ files: q.submittedFiles }) || [], checks: q.checks || [] })}
+                            style={{ justifySelf: "start", padding: "6px 12px", fontSize: 12.5, fontWeight: 700, borderRadius: 8, border: "1px solid #2dd4bf", background: "rgba(45, 212, 191, 0.1)", color: "#2dd4bf", cursor: "pointer" }}>
+                            Open my project
+                          </button>
+                        )}
+                      </div>
+                    ) : isTheory ? (
                       <div style={{ display: "grid", gap: 8, background: "#111827", padding: "14px", borderRadius: 12 }}>
                         <div>Your Answer: <strong style={{ color: q.selectedOption ? "#f5f6ff" : "#64748b" }}>{q.selectedOption || "Not Answered"}</strong></div>
                         <div>Correct Answer: <strong style={{ color: "#4ade80" }}>{q.correctAnswer}</strong></div>
@@ -10745,7 +11960,7 @@ function CodingPlatform() {
   const openStudentReportModal = async (testId, studentId) => {
     try {
       const data = await performApiRequest(`/api/admin/reports/tests/${testId}/students/${studentId}`);
-      setStudentReportModalData(data);
+      setStudentReportModalData({ ...data, testId, studentId });
       setStudentReportModalOpen(true);
     } catch (err) {
       setPortalError(err.message || "Unable to load student report.");
@@ -11555,16 +12770,17 @@ function CodingPlatform() {
           <div style={{ display: "grid", gap: 12 }}>
             <div style={{ fontSize: 14, fontWeight: 800, color: "#cbd5e1" }}>QUESTION-BY-QUESTION EVALUATION DETAILS</div>
             {questions.map((q, idx) => {
+              const isWeb = q.type === "web";
               const isCoding = q.type === "coding";
               const isPassed = q.status === "ACCEPTED" || q.status === "Passed" || q.status === "Correct";
-              const isPartial = q.status === "Partial";
+              const isPartial = q.status === "Partial" || q.status === "PARTIAL";
 
               return (
                 <div key={idx} style={{ background: "#1e293b", border: `1px solid ${isPassed ? "rgba(34, 197, 94, 0.3)" : isPartial ? "rgba(234, 179, 8, 0.3)" : "rgba(239, 68, 68, 0.3)"}`, borderRadius: 14, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
                     <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                       <span style={{ fontSize: 10, fontWeight: 800, padding: "2px 8px", borderRadius: 999, background: isCoding ? "#1e3a8a" : "#2e1065", color: isCoding ? "#60a5fa" : "#c4b5fd", border: `1px solid ${isCoding ? "#3b82f6" : "#8b5cf6"}` }}>
-                        Q{idx + 1} — {isCoding ? "CODING" : "THEORY / MCQ"}
+                        Q{idx + 1} — {isWeb ? "WEB PROJECT" : isCoding ? "CODING" : "THEORY / MCQ"}
                       </span>
                       <span style={{ fontWeight: 800, color: "#f8fafc", fontSize: 15 }}>{q.title}</span>
                     </div>
@@ -11574,6 +12790,15 @@ function CodingPlatform() {
                         {q.status} ({q.earnedMarks} / {q.marks} pts)
                       </span>
 
+                      {isWeb && (
+                        <button
+                          onClick={() => setWebAnswerView({ title: `${studentReportModalData.student?.name || "Student"} — ${q.title}`, files: webFilesFromAnswer({ files: q.submittedFiles, code: q.submittedCode, language: "web" }) || [], checks: q.checks || [] })}
+                          disabled={!(q.submittedFiles || []).length}
+                          style={{ padding: "3px 10px", fontSize: 11, fontWeight: 700, borderRadius: 6, border: "1px solid #2dd4bf", background: "rgba(45, 212, 191, 0.12)", color: "#2dd4bf", cursor: (q.submittedFiles || []).length ? "pointer" : "not-allowed", opacity: (q.submittedFiles || []).length ? 1 : 0.5 }}
+                        >
+                          🌐 OPEN PROJECT
+                        </button>
+                      )}
                       {isCoding && (
                         <button
                           onClick={() => openCodeInspectModal(q.submissionId, q)}
@@ -11585,9 +12810,14 @@ function CodingPlatform() {
                     </div>
                   </div>
 
-                  <div style={{ color: "#94a3b8", fontSize: 13, whiteSpace: "pre-wrap" }}>{q.statement}</div>
+                  {!isWeb && <div style={{ color: "#94a3b8", fontSize: 13, whiteSpace: "pre-wrap" }}>{q.statement}</div>}
 
-                  {isCoding ? (
+                  {isWeb ? (
+                    <div style={{ display: "grid", gap: 10, background: "#0f172a", padding: "10px 12px", borderRadius: 10 }}>
+                      <div style={{ fontSize: 12, color: "#cbd5e1" }}>Checks passed: <strong>{q.testCasesPassed ?? 0} / {q.totalTestCases ?? 0}</strong> · Files: <strong>{(q.submittedFiles || []).map((file) => file.name).join(", ") || "none"}</strong></div>
+                      <WebCheckList checks={q.checks || []} />
+                    </div>
+                  ) : isCoding ? (
                     <div style={{ fontSize: 12, color: "#cbd5e1", display: "flex", gap: 16 }}>
                       <span>Test Cases Passed: <strong>{q.testCasesPassed ?? 0} / {q.totalTestCases ?? 10}</strong></span>
                       <span>Language: <strong>{q.language || "javascript"}</strong></span>
@@ -11598,6 +12828,35 @@ function CodingPlatform() {
                       <div>Correct Answer: <span style={{ color: "#4ade80", fontWeight: 700 }}>{q.correctAnswer}</span></div>
                       {q.explanation && <div style={{ color: "#94a3b8", fontSize: 11, marginTop: 2 }}>💡 Explanation: {q.explanation}</div>}
                     </div>
+                  )}
+                  {(isWeb || isCoding) && q.questionId && studentReportModalData.testId && (
+                    <QuestionMarksEditor
+                      question={q}
+                      onSave={async (marks) => {
+                        const result = await performApiRequest(`/api/admin/reports/tests/${studentReportModalData.testId}/students/${studentReportModalData.studentId}/marks`, {
+                          method: "POST",
+                          body: JSON.stringify({ questionId: String(q.questionId), marks }),
+                        });
+                        setStudentReportModalData((prev) => {
+                          if (!prev?.submission) return prev;
+                          const list = (prev.submission.details?.questions || []).map((item, i) => (i === idx ? result.question : item));
+                          return {
+                            ...prev,
+                            submission: {
+                              ...prev.submission,
+                              details: { ...prev.submission.details, questions: list },
+                              totalScore: result.totalScore,
+                              percentage: result.percentage,
+                              theoryScore: result.theoryScore,
+                              codingScore: result.codingScore,
+                            },
+                          };
+                        });
+                        if (activeTestReport && studentReportModalData.testId) {
+                          performApiRequest(`/api/admin/reports/tests/${studentReportModalData.testId}`).then(setActiveTestReport).catch(() => {});
+                        }
+                      }}
+                    />
                   )}
                 </div>
               );
@@ -12693,7 +13952,21 @@ function CodingPlatform() {
           {renderMcqModal()}
           {renderQuestionUploadSuccessModal()}
           {renderDeleteQuestionModal()}
+          <WebQuestionModal
+            open={Boolean(webQuestionEditor)}
+            problem={webQuestionEditor?.problem || null}
+            api={performApiRequest}
+            isPhone={isPhone}
+            onClose={() => setWebQuestionEditor(null)}
+            onSaved={async (saved, wasEdit) => {
+              setWebQuestionEditor(null);
+              setPortalMessage(wasEdit ? `Saved "${saved?.title || "web project question"}".` : `Added the web project question "${saved?.title || ""}". Add it to a test from the Question Bank.`);
+              setQuestionTypeFilter("web");
+              try { await loadProblemBank(); } catch {}
+            }}
+          />
           {renderStudentReportModal()}
+          <WebAnswerViewer open={Boolean(webAnswerView)} title={webAnswerView?.title || ""} files={webAnswerView?.files || []} checks={webAnswerView?.checks || null} onClose={() => setWebAnswerView(null)} isPhone={isPhone} />
           {renderCodeInspectionModal()}
           {renderPdfUploadModal()}
           {renderStudentActivityModal()}
@@ -14529,6 +15802,64 @@ function CodingPlatform() {
 
   // ── PRACTICE IDE ─────────────────────────────────────────────────────────
   if (view === "playground") {
+    const ideModeSwitch = (
+      <div role="tablist" aria-label="IDE mode" style={{ display:"inline-flex", gap:2, padding:3, background:"#1a1a1a", border:"1px solid #2a2a2a", borderRadius:8 }}>
+        {[["programs", "Programs"], ["web", "Web project"]].map(([mode, label]) => (
+          <button key={mode} type="button" role="tab" aria-selected={playgroundMode === mode} onClick={() => setPlaygroundMode(mode)}
+            style={{ background:playgroundMode === mode ? "#2e2e2e" : "transparent", border:"none", borderRadius:6, padding:"5px 11px", color:playgroundMode === mode ? "#f2f2f2" : "#a3a3a3", fontFamily:"inherit", fontSize:13, fontWeight:playgroundMode === mode ? 600 : 500, cursor:"pointer" }}>
+            {label}
+          </button>
+        ))}
+      </div>
+    );
+    if (playgroundMode === "web") {
+      const templates = webPresets().templates || [];
+      const startTemplate = (id) => {
+        const template = templates.find((item) => item.id === id);
+        if (!template) return;
+        if (!window.confirm(`Start a new "${template.label}" project? Your current web project will be replaced.`)) return;
+        setWebIdeFiles(cloneWebFiles(template.files));
+      };
+      const downloadProject = () => {
+        const text = webIdeFiles.map((file) => `/* ===== ${file.name} ===== */\n${file.code}`).join("\n\n");
+        const blob = new Blob([text], { type: "text/plain" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = "web-project.txt";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      };
+      return (
+        <div style={{ position: "relative" }}>
+          <ScreenShield active={shieldActive} message={shieldActiveMessage} title={shieldTitle} action={shieldAction} />
+          {renderFullscreenGate()}
+          {renderLiveTestPopupModal()}
+          <div style={{ ...S.app, background:"#131313", color:"#ececec", fontFamily:"'IBM Plex Sans','Outfit',system-ui,sans-serif", height: isCompact ? "auto" : "100vh", overflow: isCompact ? "visible" : "hidden", opacity: shieldActive ? 0 : 1, pointerEvents: shieldActive ? "none" : "auto", transition: "opacity 0.12s ease" }}>
+            <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+            {renderStudentNav("playground")}
+            <div style={{ display:"flex", alignItems:"center", gap:10, flexWrap:"wrap", padding:`8px ${isPhone ? 12 : 16}px`, borderBottom:"1px solid #222", flexShrink:0 }}>
+              <span style={{ color:"#f2f2f2", fontWeight:700, fontSize:14.5, marginRight:4 }}>DevOrbit IDE</span>
+              {ideModeSwitch}
+              {!isPhone && <span style={{ fontSize:12.5, color:"#8e8e8e" }}>HTML, CSS and JavaScript with a live preview. Add <code style={{ fontFamily:"'IBM Plex Mono',monospace", color:"#d4d4d4" }}>server.js</code> for an Express backend.</span>}
+              <div style={{ marginLeft:"auto", display:"flex", gap:8, alignItems:"center" }}>
+                <select value="" onChange={(e) => startTemplate(e.target.value)} aria-label="Start a new project from a template"
+                  style={{ background:"#181818", border:"1px solid #333", color:"#ececec", padding:"6px 10px", borderRadius:6, fontSize:13, fontFamily:"inherit", cursor:"pointer" }}>
+                  <option value="">New project…</option>
+                  {templates.map((template) => <option key={template.id} value={template.id}>{template.label}</option>)}
+                </select>
+                <button type="button" onClick={downloadProject} title="Download all files as one text file"
+                  style={{ background:"transparent", border:"1px solid #333", color:"#d4d4d4", padding:"6px 11px", borderRadius:6, fontSize:13, cursor:"pointer", fontFamily:"inherit" }}>
+                  Download
+                </button>
+              </div>
+            </div>
+            <div style={{ flex:1, minHeight:0 }}>
+              <WebWorkbench files={webIdeFiles} onChange={setWebIdeFiles} isPhone={isPhone} isCompact={isCompact} />
+            </div>
+          </div>
+        </div>
+      );
+    }
     const result = playgroundResult;
     const ranOk = Boolean(result && !result.error && result.statusId === 3);
     const errorText = result && !result.error
@@ -14576,6 +15907,7 @@ function CodingPlatform() {
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 3H5.5A1.5 1.5 0 0 0 4 4.5v15A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5v-15A1.5 1.5 0 0 0 18.5 3H8zM9 3v18" /></svg>
                 </button>
                 <span style={{ color:"#f2f2f2", fontWeight:700, fontSize:14.5, marginRight:4 }}>DevOrbit IDE</span>
+                {ideModeSwitch}
                 {playgroundActiveFile && <span style={{ fontFamily:mono, fontSize:12.5, color:"#8e8e8e" }}>{playgroundActiveFile.name}</span>}
                 <select
                   value={playgroundLang}
@@ -15779,6 +17111,9 @@ function CodingPlatform() {
   const isExamWorkspace = problemNavigationSource === "contest" && contestEntered;
   const consoleHeight = consoleOpen ? (isPhone ? 320 : 260) : 0;
   const isTheoryProblem = p && (p.type === "theory" || (Array.isArray(p.options) && p.options.length > 0));
+  const isWebProblem = Boolean(p && p.type === "web");
+  // Web projects need room for the editor and the live preview, so the question panel is narrower.
+  const questionPanelWidth = isWebProblem ? "30%" : "42%";
   const problemWorkspaceStyle = isCompact
     ? { display:"grid", gridTemplateColumns:"minmax(0, 1fr)", overflow:"visible", minHeight:"calc(100vh - 116px)" }
     : { display:"flex", flex:1, overflow:"hidden", height:`calc(100vh - ${(isExamWorkspace ? 92 : 53) + PROBLEM_ACTION_BAR_HEIGHT}px)` };
@@ -15795,8 +17130,8 @@ function CodingPlatform() {
   const problemPanelStyle = isCompact
     ? { display:"flex", flexDirection:"column", borderBottom:"1px solid #262626", overflow:"hidden", minHeight:isPhone ? 360 : 420 }
     : isExamWorkspace
-      ? { width:"calc(42% - 32px)", margin:16, display:"flex", flexDirection:"column", border:"1px solid #2a2a2a", borderRadius:14, background:"#161616", overflow:"hidden", boxSizing:"border-box" }
-      : { width:"42%", display:"flex", flexDirection:"column", borderRight:"1px solid #262626", overflow:"hidden" };
+      ? { width:`calc(${questionPanelWidth} - 32px)`, margin:16, display:"flex", flexDirection:"column", border:"1px solid #2a2a2a", borderRadius:14, background:"#161616", overflow:"hidden", boxSizing:"border-box" }
+      : { width:questionPanelWidth, display:"flex", flexDirection:"column", borderRight:"1px solid #262626", overflow:"hidden" };
   const editorPanelStyle = isCompact
     ? { display:"flex", flexDirection:"column", overflow:"hidden", minHeight:isPhone ? 620 : 680 }
     : { flex:1, display:"flex", flexDirection:"column", overflow:"hidden", borderLeft:isExamWorkspace ? "1px solid #262626" : "none" };
@@ -16103,11 +17438,31 @@ function CodingPlatform() {
                   <div style={{ display:"flex", alignItems:"center", gap:8, flexWrap:"wrap", padding:"10px 12px", borderRadius:6, background:"rgba(76,183,130,0.1)", border:"1px solid rgba(76,183,130,0.3)", color:"#4cb782", fontSize:13, fontWeight:500, marginBottom:20 }}>
                     <span>✓ Submitted</span>
                     <span style={{ color:"#c9c9c9" }}>{candidateCodingAnswers[p.dbId || p.id].marks ?? 0} / {p.marks || 10} points</span>
-                    <span style={{ color:"#8e8e8e" }}>· test cases passed {candidateCodingAnswers[p.dbId || p.id].testCasesPassed || 0} / {candidateCodingAnswers[p.dbId || p.id].totalTestCases || 3}</span>
+                    <span style={{ color:"#8e8e8e" }}>· {isWebProblem ? "checks" : "test cases"} passed {candidateCodingAnswers[p.dbId || p.id].testCasesPassed || 0} / {candidateCodingAnswers[p.dbId || p.id].totalTestCases || 3}</span>
                   </div>
                 )}
                 {!questionRepeatsTitle && (
-                  <div className="dv-ws-body" style={{ marginBottom:26 }} dangerouslySetInnerHTML={{ __html:p.description }} />
+                  <div className="dv-ws-body" style={{ marginBottom:26 }} dangerouslySetInnerHTML={{ __html:isWebProblem ? webStatementHtml(p.description) : p.description }} />
+                )}
+                {isWebProblem && (p.webChecks || []).length > 0 && (
+                  <div style={{ marginBottom:24 }}>
+                    <div style={{ color:"#f2f2f2", fontSize:15, fontWeight:600, marginBottom:10 }}>How it is marked</div>
+                    <div style={{ display:"grid", gap:6 }}>
+                      {p.webChecks.map((check) => {
+                        const result = (webCheckResult?.results || []).find((item) => item.id === check.id);
+                        return (
+                          <div key={check.id} style={{ display:"flex", gap:10, alignItems:"flex-start", padding:"8px 10px", background:"#181818", border:"1px solid #262626", borderRadius:6, fontSize:13.5, lineHeight:1.5 }}>
+                            <span aria-hidden="true" style={{ width:14, flexShrink:0, fontWeight:700, color:result ? (result.status === "pass" ? "#4cb782" : "#ff8a8a") : "#5c5c5c" }}>{result ? (result.status === "pass" ? "✓" : "✗") : "○"}</span>
+                            <span style={{ flex:1, color:"#d4d4d4" }}>{check.label}</span>
+                            <span style={{ color:"#8e8e8e", fontFamily:"'IBM Plex Mono','JetBrains Mono',monospace", fontSize:12, flexShrink:0 }}>{check.points} pts</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div style={{ color:"#8e8e8e", fontSize:12.5, marginTop:10, lineHeight:1.6 }}>
+                      Your marks = {p.marks || 20} × the share of points you pass. Press <b style={{ color:"#d4d4d4" }}>Run checks</b> any time; only <b style={{ color:"#d4d4d4" }}>Submit</b> saves your answer.
+                    </div>
+                  </div>
                 )}
                 {parseExamplesList(p.examples).map((ex, i) => (
                   <div key={`ex-${p.id || p.number}-${i}`} style={{ marginBottom: 22 }}>
@@ -16177,7 +17532,28 @@ function CodingPlatform() {
         </div>
 
         
-        {isTheoryProblem ? (
+        {isWebProblem ? (
+          <div style={editorPanelStyle}>
+            <div style={{ flex:1, minHeight:0, display:"flex", flexDirection:"column" }}>
+              <WebWorkbench
+                key={p.dbId || p.id}
+                files={webFiles}
+                onChange={setWebFiles}
+                checks={p.webChecks || []}
+                checkResult={webCheckResult}
+                isPhone={isPhone}
+                isCompact={isCompact}
+                toolbarExtra={(
+                  <button type="button" className="dv-ws-btn" title="Go back to the starter files"
+                    onClick={() => { if (window.confirm("Reset every file to the starter code? Your changes will be lost.")) { setWebFiles(cloneWebFiles(p.webFiles)); setWebCheckResult(null); } }}
+                    style={{ background:"transparent", border:"1px solid #333", color:"#d4d4d4", padding:"4px 9px", borderRadius:6, fontSize:12.5, cursor:"pointer", fontFamily:"inherit" }}>
+                    Reset
+                  </button>
+                )}
+              />
+            </div>
+          </div>
+        ) : isTheoryProblem ? (
           <div style={{ ...editorPanelStyle, background: "#131313", padding: isPhone ? "20px 16px" : "26px 28px", overflowY: "auto" }}>
             <div style={{ color: "#a3a3a3", fontSize: 14, marginBottom: 16 }}>
               Choose one answer <span style={{ color:"#6b6b6b" }}>· {p.marks || 2} marks</span>
@@ -16381,9 +17757,9 @@ function CodingPlatform() {
       {/* Bottom Action Bar: fixed so Run/Submit always stay visible (sticky breaks inside the overflow-hidden app). */}
       <div aria-hidden="true" style={{ height: PROBLEM_ACTION_BAR_HEIGHT, flexShrink: 0 }} />
       <div style={{ background: "#131313", borderTop: "1px solid #262626", display: "flex", alignItems: "stretch", position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 80, height: PROBLEM_ACTION_BAR_HEIGHT, boxSizing: "border-box" }}>
-        {!isCompact && <div style={{ width:"42%", borderRight:"1px solid #262626", flexShrink:0, boxSizing:"border-box" }} />}
+        {!isCompact && <div style={{ width:questionPanelWidth, borderRight:"1px solid #262626", flexShrink:0, boxSizing:"border-box" }} />}
         <div style={{ flex:1, minWidth:0, display:"flex", alignItems:"center", gap:10, padding:`0 ${isPhone ? 12 : 16}px` }}>
-          {!isTheoryProblem && (
+          {!isTheoryProblem && !isWebProblem && (
             <button onClick={() => setConsoleOpen(!consoleOpen)} aria-expanded={consoleOpen} className="dv-ws-btn"
               style={{ background:"none", border:"1px solid transparent", borderRadius:6, color:"#c9c9c9", fontFamily:"inherit", fontSize:13.5, cursor:"pointer", display:"inline-flex", alignItems:"center", gap:7, padding:"7px 10px" }}>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ transform:consoleOpen ? "rotate(180deg)" : "none", transition:"transform 0.2s" }}><path d="M6 15l6-6 6 6" /></svg>
@@ -16398,14 +17774,14 @@ function CodingPlatform() {
                   {running
                     ? <span style={{ width:12, height:12, border:"2px solid #555", borderTopColor:"#ececec", borderRadius:"50%", display:"inline-block", animation:"dvSpin 0.8s linear infinite" }} />
                     : <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l13-7.5z" /></svg>}
-                  {running ? "Running..." : "Run code"}
+                  {running ? (isWebProblem ? "Checking..." : "Running...") : isWebProblem ? "Run checks" : "Run code"}
                 </button>
                 <button onClick={handleSubmitClick} disabled={running || submitting}
                   style={{ background:"#e8873a", border:"1px solid #e8873a", color:"#1a1009", borderRadius:6, padding:isPhone ? "9px 14px" : "10px 22px", fontFamily:"inherit", fontSize:14, fontWeight:600, display:"inline-flex", alignItems:"center", gap:8, cursor:running || submitting ? "not-allowed" : "pointer", opacity:running || submitting ? 0.7 : 1 }}
                   onMouseEnter={(e) => { if (!e.currentTarget.disabled) e.currentTarget.style.background = "#f0964d"; }}
                   onMouseLeave={(e) => { e.currentTarget.style.background = "#e8873a"; }}>
                   {submitting && <span style={{ width:12, height:12, border:"2px solid rgba(26,16,9,0.35)", borderTopColor:"#1a1009", borderRadius:"50%", display:"inline-block", animation:"dvSpin 0.8s linear infinite" }} />}
-                  {submitting ? "Evaluating..." : isExamWorkspace ? "Submit answer" : "Submit code"}
+                  {submitting ? "Evaluating..." : isExamWorkspace ? "Submit answer" : isWebProblem ? "Submit project" : "Submit code"}
                 </button>
               </>
             )}

@@ -83,8 +83,50 @@ function normalizeOptions(value) {
     .filter(Boolean);
 }
 
+// Web projects (HTML / CSS / JS, optional server.js): starter files students begin with, the
+// checks that mark an answer, and the admin's reference solution (never sent to students).
+const WEB_MAX_FILES = 30;
+const WEB_MAX_FILE_CHARS = 100000;
+
+function normalizeWebFiles(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  return value
+    .map((file) => ({
+      name: String(file?.name || '').trim().split(String.fromCharCode(92)).join('/').replace(/^\.?\/+/, ''),
+      code: String(file?.code ?? '').slice(0, WEB_MAX_FILE_CHARS),
+    }))
+    .filter((file) => {
+      const key = file.name.toLowerCase();
+      if (!file.name || file.name.length > 120 || file.name.includes('..') || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, WEB_MAX_FILES);
+}
+
+function normalizeWebChecks(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((check, index) => ({
+      id: String(check?.id || `check-${index + 1}`).slice(0, 60),
+      label: String(check?.label || '').trim().slice(0, 200),
+      points: Math.max(0, Math.min(1000, Number(check?.points) || 0)),
+      script: String(check?.script || '').slice(0, 20000),
+    }))
+    .filter((check) => check.label && check.script.trim())
+    .slice(0, 30);
+}
+
+function problemType(problem) {
+  if (problem?.type === 'web') return 'web';
+  if (problem?.type === 'theory' || (Array.isArray(problem?.options) && problem.options.length)) return 'theory';
+  return 'coding';
+}
+
 function normalizeProblemPayload(input) {
-  const type = String(input?.type || 'coding').trim().toLowerCase() === 'theory' ? 'theory' : 'coding';
+  const rawType = String(input?.type || 'coding').trim().toLowerCase();
+  const type = rawType === 'theory' ? 'theory' : rawType === 'web' ? 'web' : 'coding';
   const title = String(input?.title || '').trim();
   const statement = String(input?.statement || input?.description || '').trim();
   const difficulty = normalizeDifficulty(input?.difficulty) || 'MEDIUM';
@@ -104,6 +146,37 @@ function normalizeProblemPayload(input) {
   const slug = slugify(slugSource, { lower: true, strict: true });
   if (!slug) {
     throw new Error('unable to build slug');
+  }
+
+  if (type === 'web') {
+    const webFiles = normalizeWebFiles(input?.webFiles);
+    const webChecks = normalizeWebChecks(input?.webChecks);
+    if (!webFiles.length) throw new Error('starter files required for a web project question');
+    if (!webChecks.length) throw new Error('at least one check is required for a web project question');
+    const payload = {
+      type: 'web',
+      title,
+      slug,
+      fnName: null,
+      difficulty,
+      tags: normalizeStringArray(input?.tags),
+      acceptance: input?.acceptance ? String(input.acceptance).trim() : 'Web project',
+      statement,
+      webFiles,
+      webChecks,
+      webSolution: normalizeWebFiles(input?.webSolution),
+      options: null,
+      correctAnswer: null,
+      explanation: input?.explanation ? String(input.explanation).trim() : null,
+      marks,
+      examples: [],
+      starterCode: { javascript: '', python: '', java: '' },
+      testCases: [],
+      constraints: normalizeStringArray(input?.constraints),
+      samples: [],
+    };
+    if (number !== null) payload.legacyId = number;
+    return payload;
   }
 
   if (type === 'theory') {
@@ -178,7 +251,7 @@ function normalizeProblemPayload(input) {
 function serializeProblem(problem, options = {}) {
   const includeContent = Boolean(options.includeContent);
   const isCandidate = Boolean(options.isCandidate);
-  const type = problem.type || (Array.isArray(problem.options) && problem.options.length ? 'theory' : 'coding');
+  const type = problemType(problem);
 
   const serialized = {
     id: problem.id,
@@ -191,7 +264,7 @@ function serializeProblem(problem, options = {}) {
     dbDifficulty: problem.difficulty,
     tags: problem.tags || [],
     acceptance: problem.acceptance || null,
-    marks: problem.marks || (type === 'theory' ? 2 : 10),
+    marks: problem.marks || (type === 'theory' ? 2 : type === 'web' ? 20 : 10),
     createdAt: problem.createdAt,
     updatedAt: problem.updatedAt,
   };
@@ -214,6 +287,16 @@ function serializeProblem(problem, options = {}) {
     options: Array.isArray(problem.options) ? problem.options : [],
   };
 
+  if (type === 'web') {
+    const checks = Array.isArray(problem.webChecks) ? problem.webChecks : [];
+    result.webFiles = Array.isArray(problem.webFiles) ? problem.webFiles : [];
+    // Students see what each check tests (their requirements), not how it is tested.
+    result.webChecks = checks.map((check) => (isCandidate
+      ? { id: check.id, label: check.label, points: check.points }
+      : { id: check.id, label: check.label, points: check.points, script: check.script }));
+    if (!isCandidate) result.webSolution = Array.isArray(problem.webSolution) ? problem.webSolution : [];
+  }
+
   // Security: Candidate endpoints MUST NOT receive correctAnswer or explanation prior to submission
   if (!isCandidate) {
     result.correctAnswer = problem.correctAnswer || null;
@@ -224,6 +307,9 @@ function serializeProblem(problem, options = {}) {
 }
 
 module.exports = {
+  problemType,
+  normalizeWebFiles,
+  normalizeWebChecks,
   normalizeDifficulty,
   normalizeProblemPayload,
   serializeProblem,
