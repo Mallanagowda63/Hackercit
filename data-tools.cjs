@@ -75,6 +75,8 @@
       if (value === "" || value == null) continue;
       sawValue = true;
       if (!isNumberText(value)) return "TEXT";
+      // Codes such as 007, PIN codes or 16-digit card numbers stay text (no lost zeros).
+      if (/^-?0\d/.test(String(value).trim()) || String(value).replace(/[^0-9]/g, "").length > 15) return "TEXT";
       if (!/^-?\d+$/.test(String(value).trim()) || Math.abs(Number(value)) > 9007199254740991) integer = false;
     }
     if (!sawValue) return "TEXT";
@@ -139,6 +141,25 @@
   }
 
   // ── SQL results ────────────────────────────────────────────────────────────
+  // Runs every statement on a sql.js database and returns the last one that has columns, even
+  // when it returns no rows (db.exec drops empty results).
+  function runSql(db, sql, maxRows) {
+    var limit = maxRows || 200000;
+    var last = null;
+    var it = db.iterateStatements(String(sql || ""));
+    for (var step = it.next(); !step.done; step = it.next()) {
+      var stmt = step.value;
+      var columns = stmt.getColumnNames();
+      var rows = [];
+      while (stmt.step()) {
+        if (rows.length >= limit) throw new Error("Your query returns more than " + limit + " rows. Check your joins (a missing ON condition multiplies the rows).");
+        rows.push(stmt.get());
+      }
+      if (columns.length) last = { columns: columns, rows: rows };
+    }
+    return last;
+  }
+
   // A result is { columns: [...], rows: [[...]] } (the last statement that returned columns).
   function lastResult(execResults) {
     var list = Array.isArray(execResults) ? execResults : [];
@@ -165,6 +186,88 @@
     return "(" + row.map(function (value) { return value === null ? "NULL" : String(value); }).join(", ") + ")";
   }
 
+  function compareCells(a, b) {
+    if (a === b) return 0;
+    if (a === null) return -1;
+    if (b === null) return 1;
+    if (typeof a === "number" && typeof b === "number") return a < b ? -1 : 1;
+    if (typeof a === "number") return -1;
+    if (typeof b === "number") return 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+
+  // The columns the expected result is sorted by, worked out from its rows: for example
+  // "total descending, then name ascending". Rows that are equal on all of them are ties, and a
+  // tie can be listed in any order. Returns a function giving each row's sort key.
+  function sortKeyOf(rows) {
+    var cells = rows.map(function (row) { return row.map(normalizeCell); });
+    var width = cells.length ? cells[0].length : 0;
+    var keys = [];
+    var groups = [cells.map(function (_, i) { return i; })];
+    var progress = true;
+    while (progress && groups.some(function (g) { return g.length > 1; })) {
+      progress = false;
+      for (var c = 0; c < width && !progress; c += 1) {
+        if (keys.indexOf(c) !== -1) continue;
+        var direction = 0;
+        var varies = false;
+        var ok = groups.every(function (group) {
+          for (var k = 1; k < group.length; k += 1) {
+            var cmp = compareCells(cells[group[k - 1]][c], cells[group[k]][c]);
+            if (cmp === 0) continue;
+            varies = true;
+            if (direction === 0) direction = cmp;
+            else if (direction !== cmp) return false;
+          }
+          return true;
+        });
+        if (!ok || !varies) continue;
+        keys.push(c);
+        progress = true;
+        var next = [];
+        groups.forEach(function (group) {
+          var current = [group[0]];
+          for (var k = 1; k < group.length; k += 1) {
+            if (compareCells(cells[group[k - 1]][c], cells[group[k]][c]) === 0) current.push(group[k]);
+            else { next.push(current); current = [group[k]]; }
+          }
+          next.push(current);
+        });
+        groups = next;
+      }
+    }
+    // No shown column explains the order (e.g. ORDER BY a column that is not returned): be strict.
+    if (!keys.length) return null;
+    return function (row) { return JSON.stringify(keys.map(function (c) { return normalizeCell(row[c]); })); };
+  }
+
+  // If the student's columns are the right ones in a different order, returns that order hint.
+  function columnOrderHint(actual, expected) {
+    var width = expected.columns.length;
+    if (width < 2 || width > 6 || actual.rows.length !== expected.rows.length) return "";
+    var want = expected.rows.map(rowKey).sort().join("|");
+    var perm = [];
+    var used = [];
+    var found = null;
+    (function search() {
+      if (found) return;
+      if (perm.length === width) {
+        if (perm.every(function (p, i) { return p === i; })) return;
+        var got = actual.rows.map(function (row) { return rowKey(perm.map(function (p) { return row[p]; })); }).sort().join("|");
+        if (got === want) found = perm.slice();
+        return;
+      }
+      for (var c = 0; c < width; c += 1) {
+        if (used[c]) continue;
+        used[c] = true; perm.push(c);
+        search();
+        perm.pop(); used[c] = false;
+      }
+    })();
+    if (!found) return "";
+    return "Your columns are right but in a different order. Return them in this order: " + found.map(function (p) { return actual.columns[p]; }).join(", ") + ".";
+  }
+
   // Compares a student's result with the expected one. Column names do not matter (aliases differ).
   function compareResults(actual, expected, options) {
     var orderMatters = Boolean(options && options.orderMatters);
@@ -178,24 +281,32 @@
     }
     var a = actual.rows.map(rowKey);
     var e = expected.rows.map(rowKey);
-    if (!orderMatters) {
+    var sameRows = a.slice().sort().join("|") === e.slice().sort().join("|");
+    if (!sameRows) {
+      var hint = columnOrderHint(actual, expected);
+      if (hint) return { match: false, message: hint };
       var counts = {};
       e.forEach(function (key) { counts[key] = (counts[key] || 0) + 1; });
       for (var i = 0; i < a.length; i += 1) {
-        if (!counts[a[i]]) return { match: false, message: "Your rows are not the same as the expected rows. For example, your row " + formatRow(actual.rows[i]) + " is not in the expected result." };
+        if (!counts[a[i]]) {
+          return { match: false, message: orderMatters
+            ? "Row " + (i + 1) + " is different: you returned " + formatRow(actual.rows[i]) + "."
+            : "Your rows are not the same as the expected rows. For example, your row " + formatRow(actual.rows[i]) + " is not in the expected result." };
+        }
         counts[a[i]] -= 1;
       }
-      return { match: true, message: "Your result matches the expected result." };
+      return { match: false, message: "Your rows are not the same as the expected rows (some rows appear a different number of times)." };
     }
+    if (!orderMatters) return { match: true, message: "Your result matches the expected result." };
+    if (a.join("|") === e.join("|")) return { match: true, message: "Your result matches the expected result, in the right order." };
+    // Same rows, different order: fine if only rows that tie on the sort columns moved.
+    var keyOf = sortKeyOf(expected.rows);
     for (var j = 0; j < a.length; j += 1) {
-      if (a[j] !== e[j]) {
-        var sameRows = a.slice().sort().join("|") === e.slice().sort().join("|");
-        return { match: false, message: sameRows
-          ? "You have the right rows but in the wrong order (first difference at row " + (j + 1) + "). Check your ORDER BY."
-          : "Row " + (j + 1) + " is different: you returned " + formatRow(actual.rows[j]) + "." };
+      if (keyOf ? keyOf(actual.rows[j]) !== keyOf(expected.rows[j]) : a[j] !== e[j]) {
+        return { match: false, message: "You have the right rows but in the wrong order (first difference at row " + (j + 1) + "). Check your ORDER BY." };
       }
     }
-    return { match: true, message: "Your result matches the expected result, in the right order." };
+    return { match: true, message: "Your result matches the expected result, in the right order (rows with equal values may be in any order)." };
   }
 
   // ── Spreadsheet formula engine ─────────────────────────────────────────────
@@ -877,6 +988,8 @@
 
   function passesFilter(value, op, target) {
     if (target === "") return true;
+    // Like SQL: a blank cell never passes a <, >, <=, >= or contains test.
+    if ((value === null || value === undefined || value === "") && op !== "=" && op !== "!=") return false;
     var numeric = typeof value === "number" && isNumberText(target);
     var a = numeric ? value : String(value == null ? "" : value).toLowerCase();
     var b = numeric ? Number(target) : String(target).toLowerCase();
@@ -891,11 +1004,26 @@
     }
   }
 
+  // "2025-01-26", "2025/1/26", "26-01-2025", "26/01/2025", "26.01.2025", "2025-01" → "2025-01-26"
+  // style keys (day first, as in India); anything else → null.
+  function dateKey(value) {
+    var text = String(value == null ? "" : value).trim();
+    var pad = function (n) { return (Number(n) < 10 ? "0" : "") + Number(n); };
+    var m = text.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?:$|[ T])/);
+    if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) return m[1] + "-" + pad(m[2]) + "-" + pad(m[3]);
+    m = text.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})(?:$|[ T])/);
+    if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) return m[3] + "-" + pad(m[2]) + "-" + pad(m[1]);
+    m = text.match(/^(\d{4})-(\d{2})$/);
+    if (m) return m[1] + "-" + m[2] + "-01";
+    return null;
+  }
+
   function groupLabel(value, group) {
     if (value === null || value === undefined || value === "") return "(blank)";
     var text = String(value);
-    if (group === "month" && /^\d{4}-\d{2}/.test(text)) return text.slice(0, 7);
-    if (group === "year" && /^\d{4}/.test(text)) return text.slice(0, 4);
+    var date = group === "month" || group === "year" ? dateKey(text) : null;
+    if (group === "month" && date) return date.slice(0, 7);
+    if (group === "year" && date) return date.slice(0, 4);
     return typeof value === "number" ? formatNumber(value) : text;
   }
 
@@ -914,7 +1042,8 @@
     var yi = index[chart.y];
     function aggregate(list) {
       if (chart.agg === "count") return list.length;
-      if (chart.agg === "distinct") { var seen = {}; list.forEach(function (row) { seen[String(row[yi])] = true; }); return yi === undefined ? 0 : Object.keys(seen).length; }
+      // Like SQL COUNT(DISTINCT y): blanks are not counted.
+      if (chart.agg === "distinct") { var seen = {}; list.forEach(function (row) { var v = row[yi]; if (v !== null && v !== undefined && v !== "") seen[typeof v + ":" + v] = true; }); return yi === undefined ? 0 : Object.keys(seen).length; }
       if (yi === undefined) return null;
       var nums = list.map(function (row) { return row[yi]; }).filter(function (v) { return typeof v === "number"; });
       if (!nums.length) return 0;
@@ -936,16 +1065,26 @@
       return { points: rows.filter(function (row) { return typeof row[xi] === "number" && typeof row[yi] === "number"; }).slice(0, 2000).map(function (row) { return [row[xi], row[yi]]; }) };
     }
     var groups = {};
+    var keys = {};
     var order = [];
     rows.forEach(function (row) {
       var label = groupLabel(row[xi], chart.group);
-      if (!groups[label]) { groups[label] = []; order.push(label); }
+      if (!groups[label]) {
+        groups[label] = [];
+        order.push(label);
+        keys[label] = typeof row[xi] === "number" && chart.group === "none" ? row[xi] : label;
+      }
       groups[label].push(row);
     });
-    var items = order.map(function (label) { return { label: label, value: aggregate(groups[label]) }; });
-    if (chart.sort === "value-desc") items.sort(function (a, b) { return b.value - a.value; });
-    else if (chart.sort === "value-asc") items.sort(function (a, b) { return a.value - b.value; });
-    else if (chart.sort === "label" || chart.type === "line" || chart.group !== "none") items.sort(function (a, b) { return compareValues(a.label, b.label); });
+    var items = order.map(function (label) { return { label: label, key: keys[label], value: aggregate(groups[label]) }; });
+    // Numbers sort as numbers (5 before 10); "(blank)" goes last; equal values keep a stable label order.
+    var byLabel = function (a, b) {
+      if ((a.label === "(blank)") !== (b.label === "(blank)")) return a.label === "(blank)" ? 1 : -1;
+      return compareValues(a.key, b.key);
+    };
+    if (chart.sort === "value-desc") items.sort(function (a, b) { return (b.value - a.value) || byLabel(a, b); });
+    else if (chart.sort === "value-asc") items.sort(function (a, b) { return (a.value - b.value) || byLabel(a, b); });
+    else if (chart.sort === "label" || chart.type === "line" || chart.group !== "none") items.sort(byLabel);
     if (chart.limit) items = items.slice(0, chart.limit);
     if (items.length > 200) items = items.slice(0, 200);
     return { labels: items.map(function (i) { return i.label; }), values: items.map(function (i) { return i.value; }) };
@@ -958,6 +1097,8 @@
     normalizeTables: normalizeTables,
     tablesToSql: tablesToSql,
     lastResult: lastResult,
+    runSql: runSql,
+    dateKey: dateKey,
     compareResults: compareResults,
     colToIndex: colToIndex,
     indexToCol: indexToCol,

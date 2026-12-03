@@ -29,7 +29,7 @@ process.stdin.on('end', async () => {
       const db = new SQL.Database();
       try {
         db.run(setup);
-        return { result: tools.lastResult(db.exec(String(query || ''))) };
+        return { result: tools.runSql(db, String(query || '')) };
       } catch (error) {
         return { error: cleanError(error) };
       } finally {

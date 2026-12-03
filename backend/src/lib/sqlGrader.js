@@ -76,7 +76,8 @@ function runWorker(tables, jobs) {
     child.on('error', (error) => finish({ error: `The SQL checker could not start: ${error.message}` }));
     child.on('close', () => {
       try {
-        finish(JSON.parse(output || '{}'));
+        if (!output) throw new Error('no output');
+        finish(JSON.parse(output));
       } catch {
         if (errors) console.error('[sqlGrader] worker error:', errors.slice(0, 1000));
         finish({ error: 'The SQL checker stopped unexpectedly (the query may use too much memory).' });

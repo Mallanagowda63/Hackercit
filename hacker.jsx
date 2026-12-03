@@ -2520,8 +2520,22 @@ self.onmessage = async (event) => {
     try {
       db.run(setup);
       const started = performance.now();
-      const results = db.exec(query);
-      self.postMessage({ id, ms: Math.round(performance.now() - started), results: results.map((r) => ({ columns: r.columns, values: r.values.slice(0, 1000), total: r.values.length })) });
+      // Like the server's checker: the last statement with columns, even when it has no rows.
+      let last = null;
+      const it = db.iterateStatements(String(query || ""));
+      for (let step = it.next(); !step.done; step = it.next()) {
+        const stmt = step.value;
+        const columns = stmt.getColumnNames();
+        const values = [];
+        let total = 0;
+        while (stmt.step()) {
+          total += 1;
+          if (total > 200000) throw new Error("Your query returns more than 200000 rows. Check your joins (a missing ON condition multiplies the rows).");
+          if (values.length < 1000) values.push(stmt.get());
+        }
+        if (columns.length) last = { columns, values, total };
+      }
+      self.postMessage({ id, ms: Math.round(performance.now() - started), results: last ? [last] : [] });
     } finally {
       db.close();
     }
@@ -3365,7 +3379,7 @@ function DashboardBuilder({ tables = [], dashboard, onChange, readOnly = false, 
     if (!table) return;
     const numbers = table.columns.filter((c) => c.type !== "TEXT" && !/(^id$|_id$|^id_)/i.test(c.name));
     const distinct = (name) => new Set(table.rows.map((row) => row[table.columns.findIndex((c) => c.name === name)])).size;
-    const dateColumn = table.columns.find((c) => c.type === "TEXT" && table.rows.slice(0, 5).every((row) => /^\d{4}-\d{2}/.test(String(row[table.columns.indexOf(c)] ?? ""))));
+    const dateColumn = table.columns.find((c) => c.type === "TEXT" && table.rows.slice(0, 5).every((row) => Boolean(tools.dateKey(row[table.columns.indexOf(c)]))));
     // A good category: text with a handful of values (region, department), not an id or a date.
     const textColumns = table.columns.filter((c) => c.type === "TEXT" && c !== dateColumn);
     const text = textColumns.find((c) => { const n = distinct(c.name); return n >= 2 && n <= 12; }) || textColumns.find((c) => distinct(c.name) <= 30) || textColumns[0];
@@ -3431,7 +3445,7 @@ function DashboardBuilder({ tables = [], dashboard, onChange, readOnly = false, 
           const table = tableOf(chart);
           const columns = table ? table.columns : [];
           const numberColumns = columns.filter((c) => c.type !== "TEXT");
-          const looksLikeDate = table && table.rows.slice(0, 5).some((row) => /^\d{4}-\d{2}/.test(String(row[columns.findIndex((c) => c.name === chart.x)] ?? "")));
+          const looksLikeDate = table && table.rows.slice(0, 5).some((row) => Boolean(tools && tools.dateKey(row[columns.findIndex((c) => c.name === chart.x)])));
           return (
             <div key={chart.id} style={{ gridColumn: editing && !isPhone ? "1 / -1" : "auto", border: `1px solid ${editing ? "#e8873a" : "#262626"}`, borderRadius: 12, background: "#181818", padding: 14, minWidth: 0 }}>
               <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginBottom: 10 }}>
