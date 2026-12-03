@@ -2575,7 +2575,16 @@ function runSqlInBrowser(tables, query, timeoutMs = 8000) {
     }, timeoutMs);
     sqlWorkerPending.set(id, (data) => {
       clearTimeout(timer);
-      if (data.error) { resolve({ error: data.error.replace(/^Error:\s*/, "") }); return; }
+      if (data.error) {
+        let message = data.error.replace(/^Error:\s*/, "");
+        // "no such table: sales" → also say which tables exist.
+        if (/^no such table:/i.test(message)) {
+          const names = tools.normalizeTables(tables || []).map((t) => t.name);
+          message += names.length ? `. Tables you can use: ${names.join(", ")}.` : ". There are no tables yet: load sample data or import a CSV file.";
+        }
+        resolve({ error: message });
+        return;
+      }
       const list = data.results || [];
       const last = [...list].reverse().find((item) => item.columns && item.columns.length);
       resolve(last ? { columns: last.columns, rows: last.values, total: last.total, ms: data.ms } : { columns: [], rows: [], total: 0, ms: data.ms, note: "The query ran but did not return a table." });
@@ -2662,6 +2671,8 @@ function SqlWorkbench({ tables = [], query = "", onChange, onRemoveTable = null,
   const parsed = useMemo(() => (tools ? tables.map((table) => tools.tableFromCsv(table)) : []), [tablesKey]);
   const [openTables, setOpenTables] = useState(() => ({ [firstTableName(tables)]: true }));
   const [run, setRun] = useState(null);
+  // A table the student has not opened or closed starts open when there are only one or two.
+  const isTableOpen = (name) => (openTables[name] !== undefined ? Boolean(openTables[name]) : parsed.length <= 2);
   const [running, setRunning] = useState(false);
   const [tab, setTab] = useState("result");
   const textareaRef = useRef(null);
@@ -2678,17 +2689,57 @@ function SqlWorkbench({ tables = [], query = "", onChange, onRemoveTable = null,
   };
   useEffect(() => { if (autoRun && String(query).trim()) execute(query); }, [tablesKey]);
 
-  const insertText = (text) => {
-    if (readOnly) return;
+  // Where the student last put the cursor in the editor (null = never: add at the end).
+  const caretRef = useRef(null);
+  useEffect(() => {
     const ta = textareaRef.current;
+    if (!ta) return undefined;
+    const remember = () => { caretRef.current = { start: ta.selectionStart, end: ta.selectionEnd }; };
+    const events = ["select", "keyup", "mouseup", "input", "focus"];
+    events.forEach((name) => ta.addEventListener(name, remember));
+    return () => events.forEach((name) => ta.removeEventListener(name, remember));
+  }, []);
+
+  // Inserts a column name at the cursor, with spaces so it never sticks to the next word.
+  const insertText = (text, { pad = true } = {}) => {
+    if (readOnly) return;
     const value = String(query || "");
-    const start = ta ? ta.selectionStart : value.length;
-    const end = ta ? ta.selectionEnd : value.length;
-    const next = value.slice(0, start) + text + value.slice(end);
+    const caret = caretRef.current;
+    let start = caret ? Math.min(caret.start, value.length) : value.length;
+    let end = caret ? Math.min(caret.end, value.length) : value.length;
+    if (!caret && pad) {
+      // Never clicked in the editor: build the SELECT list ("SELECT *" → "SELECT col" → "SELECT col, col2").
+      const select = value.match(/^(\s*(?:--[^\n]*\n\s*)*SELECT\s+)([\s\S]*?)(\s+FROM\b[\s\S]*)$/i);
+      if (select) {
+        const list = select[2].trim();
+        const nextList = !list || list === "*" ? text : `${list}, ${text}`;
+        // The cursor stays "unset", so the next column is added to the list too.
+        onChange(select[1] + nextList + select[3]);
+        return;
+      }
+      // No SELECT ... FROM yet: add after the last word (before a final ";").
+      const trimmed = value.replace(/\s+$/, "");
+      start = end = trimmed.endsWith(";") ? trimmed.length - 1 : trimmed.length;
+    }
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    let piece = text;
+    // Right after another column in the SELECT list (between SELECT and FROM): add a comma.
+    const statement = before.slice(before.lastIndexOf(";") + 1);
+    const inSelectList = /\bSELECT\b/i.test(statement) && !/\bFROM\b/i.test(statement.replace(/^[\s\S]*\bSELECT\b/i, ""));
+    if (pad && inSelectList && /[A-Za-z0-9_)"*]\s*$/.test(before) && !/\bSELECT\s*$/i.test(before) && !/\bDISTINCT\s*$/i.test(before)) {
+      piece = `, ${piece}`;
+    } else if (pad) {
+      if (before && !/[\s(,.]$/.test(before)) piece = ` ${piece}`;
+      if (after && !/^[\s),;.]/.test(after)) piece = `${piece} `;
+    }
+    const next = before + piece + after;
+    const cursor = before.length + piece.length;
+    caretRef.current = { start: cursor, end: cursor };
     onChange(next);
     requestAnimationFrame(() => {
       const target = textareaRef.current;
-      if (target) { target.focus(); target.selectionStart = target.selectionEnd = start + text.length; }
+      if (target) { target.focus(); target.selectionStart = target.selectionEnd = cursor; }
     });
   };
 
@@ -2708,9 +2759,9 @@ function SqlWorkbench({ tables = [], query = "", onChange, onRemoveTable = null,
         {parsed.map((table) => (
           <div key={table.name} style={{ marginBottom: 6 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-              <button type="button" onClick={() => setOpenTables((prev) => ({ ...prev, [table.name]: !prev[table.name] }))} aria-expanded={Boolean(openTables[table.name])}
+              <button type="button" onClick={() => setOpenTables((prev) => ({ ...prev, [table.name]: !isTableOpen(table.name) }))} aria-expanded={isTableOpen(table.name)}
                 style={{ flex: 1, minWidth: 0, textAlign: "left", background: "none", border: "none", color: "#ececec", fontFamily: DATA_MONO, fontSize: 13, padding: "5px 4px", cursor: "pointer", display: "flex", gap: 6, alignItems: "center" }}>
-                <span style={{ color: "#6e6e6e", fontSize: 10, width: 10 }}>{openTables[table.name] ? "▾" : "▸"}</span>
+                <span style={{ color: "#6e6e6e", fontSize: 10, width: 10 }}>{isTableOpen(table.name) ? "▾" : "▸"}</span>
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{table.name}</span>
                 <span style={{ color: "#6e6e6e", fontSize: 11.5, marginLeft: "auto" }}>{table.rows.length}</span>
               </button>
@@ -2721,7 +2772,7 @@ function SqlWorkbench({ tables = [], query = "", onChange, onRemoveTable = null,
                   style={{ background: "transparent", border: "1px solid #3a2626", color: "#ff8a8a", borderRadius: 5, fontSize: 11, padding: "2px 6px", cursor: "pointer", fontFamily: "inherit" }}>✕</button>
               )}
             </div>
-            {openTables[table.name] && (
+            {isTableOpen(table.name) && (
               <div style={{ paddingLeft: 18 }}>
                 {table.columns.map((column) => (
                   <button type="button" key={column.name} onClick={() => insertText(column.name)} title={readOnly ? column.name : "Insert into the query"}
@@ -2756,7 +2807,11 @@ function SqlWorkbench({ tables = [], query = "", onChange, onRemoveTable = null,
             ariaLabel="SQL query editor"
             onKeyDown={(e) => {
               if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); execute(); return; }
-              if (e.key === "Tab" && !readOnly) { e.preventDefault(); insertText("  "); }
+              if (e.key === "Tab" && !readOnly) {
+                e.preventDefault();
+                caretRef.current = { start: e.target.selectionStart, end: e.target.selectionEnd };
+                insertText("  ", { pad: false });
+              }
             }}
           />
         </div>
@@ -17709,6 +17764,20 @@ function CodingPlatform() {
         }
       };
       // Deletes one table ("*" = all). Its sheet and the dashboard charts that use it go too.
+      // After the tables change: if the SQL query uses none of the tables that are left, point it at
+      // one that exists (the starter query changes quietly; a query the student wrote, after asking).
+      const queryForTables = (tables, preferred = null) => {
+        const query = String(dataIde.query || "");
+        const names = tables.map((t) => t.name);
+        const usesExisting = names.some((n) => new RegExp(`\\b${n}\\b`, "i").test(query));
+        if (usesExisting && !preferred) return query;
+        const target = preferred || names[0];
+        const fresh = target ? `SELECT *\nFROM ${target}\nLIMIT 20;` : "-- Load sample data or import a CSV file, then write your query here.\n";
+        const isStarter = !query.trim() || /^\s*(--[^\n]*\n\s*)*SELECT\s+\*\s+FROM\s+\w+\s+LIMIT\s+\d+\s*;?\s*$/i.test(query);
+        if (isStarter) return fresh;
+        if (usesExisting) return query;
+        return window.confirm(target ? `Your query uses tables that are not loaded. Start a new query on "${target}"?` : "Your query uses tables that are not loaded. Clear it?") ? fresh : query;
+      };
       const removeIdeData = (name) => {
         if (!name) return;
         const all = name === "*";
@@ -17718,8 +17787,10 @@ function CodingPlatform() {
         const extras = [sheetsUsing ? `${sheetsUsing} sheet${sheetsUsing === 1 ? "" : "s"}` : "", chartsUsing ? `${chartsUsing} chart${chartsUsing === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
         if (!window.confirm(`${all ? "Delete all data tables" : `Delete the table "${name}"`}${extras ? ` and the ${extras} made from ${all ? "them" : "it"}` : ""}? This cannot be undone.`)) return;
         const sheets = dataIde.workbook.sheets.filter((sheet) => !gone(sheet.name));
+        const remaining = dataIde.tables.filter((table) => !gone(table.name));
         setDataIde({
-          tables: dataIde.tables.filter((table) => !gone(table.name)),
+          tables: remaining,
+          query: queryForTables(remaining),
           workbook: { ...dataIde.workbook, sheets: sheets.length ? sheets : [{ name: "Sheet1", cells: {} }] },
           dashboard: { ...dataIde.dashboard, charts: dataIde.dashboard.charts.filter((chart) => !gone(chart.table || "")) },
         });
@@ -17735,7 +17806,10 @@ function CodingPlatform() {
             const sheet = tools.workbookFromTables([table]).sheets[0];
             setDataIde({ tables, workbook: { ...dataIde.workbook, sheets: [...dataIde.workbook.sheets, sheet].slice(0, 10) } });
           } else {
-            setDataIde({ tables });
+            // A new table: the starter query moves to it; a written query only if it no longer works.
+            const query = String(dataIde.query || "");
+            const isStarter = !query.trim() || /^\s*(--[^\n]*\n\s*)*SELECT\s+\*\s+FROM\s+\w+\s+LIMIT\s+\d+\s*;?\s*$/i.test(query);
+            setDataIde({ tables, query: isStarter ? `SELECT *\nFROM ${name}\nLIMIT 20;` : queryForTables(tables, null) });
           }
         } catch (error) {
           window.alert(error.message || "Could not import the file.");
