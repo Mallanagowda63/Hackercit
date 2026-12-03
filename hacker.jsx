@@ -2642,7 +2642,7 @@ function DataGrid({ columns = [], rows = [], total = null, maxHeight = 320, empt
 }
 
 // ── SQL workbench ─────────────────────────────────────────────────────────────
-function SqlWorkbench({ tables = [], query = "", onChange, readOnly = false, checkResult = null, isPhone = false, isCompact = false, toolbarExtra = null, autoRun = false }) {
+function SqlWorkbench({ tables = [], query = "", onChange, onRemoveTable = null, readOnly = false, checkResult = null, isPhone = false, isCompact = false, toolbarExtra = null, autoRun = false }) {
   const tools = dataTools();
   const tablesKey = JSON.stringify(tables);
   const parsed = useMemo(() => (tools ? tables.map((table) => tools.tableFromCsv(table)) : []), [tablesKey]);
@@ -2690,6 +2690,7 @@ function SqlWorkbench({ tables = [], query = "", onChange, readOnly = false, che
     <div style={{ display: "grid", gridTemplateColumns: stacked ? "minmax(0,1fr)" : "220px minmax(0,1fr)", height: stacked ? "auto" : "100%", minHeight: 0, background: "#131313", colorScheme: "dark" }}>
       <div style={{ borderRight: stacked ? "none" : "1px solid #222", borderBottom: stacked ? "1px solid #222" : "none", overflowY: "auto", padding: "10px 10px 14px", maxHeight: stacked ? 220 : "none" }}>
         <div style={{ fontSize: 11.5, letterSpacing: "0.08em", textTransform: "uppercase", color: "#8e8e8e", fontWeight: 600, margin: "2px 4px 8px" }}>Tables</div>
+        {!parsed.length && <div style={{ color: "#8e8e8e", fontSize: 12.5, margin: "0 4px", lineHeight: 1.5 }}>No tables yet. Load sample data or import a CSV file.</div>}
         {parsed.map((table) => (
           <div key={table.name} style={{ marginBottom: 6 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
@@ -2701,6 +2702,10 @@ function SqlWorkbench({ tables = [], query = "", onChange, readOnly = false, che
               </button>
               <button type="button" onClick={() => execute(`SELECT * FROM "${table.name}" LIMIT 50;`, `Preview of ${table.name}`)} title={`Show the first rows of ${table.name}`}
                 style={{ background: "transparent", border: "1px solid #2e2e2e", color: "#a3a3a3", borderRadius: 5, fontSize: 11, padding: "2px 6px", cursor: "pointer", fontFamily: "inherit" }}>View</button>
+              {onRemoveTable && !readOnly && (
+                <button type="button" onClick={() => onRemoveTable(table.name)} title={`Delete ${table.name}`} aria-label={`Delete table ${table.name}`}
+                  style={{ background: "transparent", border: "1px solid #3a2626", color: "#ff8a8a", borderRadius: 5, fontSize: 11, padding: "2px 6px", cursor: "pointer", fontFamily: "inherit" }}>✕</button>
+              )}
             </div>
             {openTables[table.name] && (
               <div style={{ paddingLeft: 18 }}>
@@ -2932,6 +2937,13 @@ function SpreadsheetEditor({ workbook, onChange, readOnly = false, isPhone = fal
     if (!clean || book.sheets.some((s, i) => i !== index && s.name.toLowerCase() === clean.toLowerCase())) return;
     onChange({ ...book, sheets: book.sheets.map((s, i) => (i === index ? { ...s, name: clean } : s)) });
   };
+  const deleteSheet = () => {
+    if (readOnly || book.sheets.length < 2) return;
+    if (!window.confirm(`Delete the sheet "${sheet.name}"? Formulas that use it will show #REF!. You can undo with Ctrl+Z.`)) return;
+    historyRef.current = [...historyRef.current.slice(-49), book];
+    onChange({ ...book, sheets: book.sheets.filter((_, i) => i !== activeIndex) });
+    setSheetIndex(Math.max(0, activeIndex - 1));
+  };
 
   const onGridKeyDown = (e) => {
     if (editing) return;
@@ -3091,6 +3103,7 @@ function SpreadsheetEditor({ workbook, onChange, readOnly = false, isPhone = fal
           </button>
         ))}
         {!readOnly && book.sheets.length < 10 && <button type="button" onClick={addSheet} title="Add a sheet" aria-label="Add a sheet" style={{ ...toolButton, padding: "2px 9px" }}>+</button>}
+        {!readOnly && book.sheets.length > 1 && <button type="button" onClick={deleteSheet} title={`Delete the sheet "${sheet.name}"`} aria-label={`Delete sheet ${sheet.name}`} style={{ ...toolButton, padding: "2px 9px", color: "#ff8a8a", borderColor: "#3a2626" }}>Delete sheet</button>}
         <span style={{ marginLeft: "auto", fontSize: 12, color: "#8e8e8e", whiteSpace: "nowrap", paddingLeft: 12 }}>
           {numbers > 0 ? `Sum ${formatDataNumber(sum)} · Average ${formatDataNumber(sum / numbers)} · Count ${filled}` : filled > 0 ? `Count ${filled}` : readOnly ? "Read only" : "Type = to start a formula · Ctrl+D fills down"}
         </span>
@@ -3408,7 +3421,7 @@ function DashboardBuilder({ tables = [], dashboard, onChange, readOnly = false, 
 
       {!d.charts.length && (
         <div style={{ border: "1px dashed #333", borderRadius: 12, padding: "28px 20px", textAlign: "center", color: "#8e8e8e", fontSize: 14, marginBottom: 14 }}>
-          {readOnly ? "No charts in this dashboard." : "Add a chart to start. Pick a table, a category field and a value, like in Tableau's Rows and Columns."}
+          {readOnly ? "No charts in this dashboard." : !parsed.length ? "No data tables yet. Load sample data or import a CSV file first." : "Add a chart to start. Pick a table, a category field and a value, like in Tableau's Rows and Columns."}
         </div>
       )}
 
@@ -17681,6 +17694,22 @@ function CodingPlatform() {
           setDataIde({ tables, query: `SELECT *\nFROM ${tables[0].name}\nLIMIT 20;` });
         }
       };
+      // Deletes one table ("*" = all). Its sheet and the dashboard charts that use it go too.
+      const removeIdeData = (name) => {
+        if (!name) return;
+        const all = name === "*";
+        const gone = (tableName) => all || tableName.toLowerCase() === name.toLowerCase();
+        const chartsUsing = dataIde.dashboard.charts.filter((chart) => gone(chart.table || "")).length;
+        const sheetsUsing = dataIde.workbook.sheets.filter((sheet) => gone(sheet.name)).length;
+        const extras = [sheetsUsing ? `${sheetsUsing} sheet${sheetsUsing === 1 ? "" : "s"}` : "", chartsUsing ? `${chartsUsing} chart${chartsUsing === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
+        if (!window.confirm(`${all ? "Delete all data tables" : `Delete the table "${name}"`}${extras ? ` and the ${extras} made from ${all ? "them" : "it"}` : ""}? This cannot be undone.`)) return;
+        const sheets = dataIde.workbook.sheets.filter((sheet) => !gone(sheet.name));
+        setDataIde({
+          tables: dataIde.tables.filter((table) => !gone(table.name)),
+          workbook: { ...dataIde.workbook, sheets: sheets.length ? sheets : [{ name: "Sheet1", cells: {} }] },
+          dashboard: { ...dataIde.dashboard, charts: dataIde.dashboard.charts.filter((chart) => !gone(chart.table || "")) },
+        });
+      };
       const importCsv = async (file) => {
         try {
           const csv = await readCsvFile(file);
@@ -17745,6 +17774,14 @@ function CodingPlatform() {
                   <option value="">Sample data…</option>
                   {datasets.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.label}</option>)}
                 </select>
+                {dataIde.tables.length > 0 && (
+                  <select value="" onChange={(e) => removeIdeData(e.target.value)} aria-label="Delete data"
+                    style={{ background:"#181818", border:"1px solid #4a2a2a", color:"#ff9a9a", padding:"6px 10px", borderRadius:6, fontSize:13, fontFamily:"inherit", cursor:"pointer" }}>
+                    <option value="">Delete data…</option>
+                    {dataIde.tables.map((table) => <option key={table.name} value={table.name}>Delete {table.name}</option>)}
+                    {dataIde.tables.length > 1 && <option value="*">Delete all data</option>}
+                  </select>
+                )}
                 <label style={barButton}>
                   Import CSV
                   <input type="file" accept=".csv,text/csv" style={{ display:"none" }} onChange={(e) => { importCsv(e.target.files?.[0]); e.target.value = ""; }} />
@@ -17755,7 +17792,7 @@ function CodingPlatform() {
             </div>
             <div style={{ flex:1, minHeight:0, display:"flex", flexDirection:"column" }}>
               {playgroundMode === "sql" ? (
-                <SqlWorkbench tables={dataIde.tables} query={dataIde.query} onChange={(query) => setDataIde({ query })} isPhone={isPhone} isCompact={isCompact} />
+                <SqlWorkbench tables={dataIde.tables} query={dataIde.query} onChange={(query) => setDataIde({ query })} onRemoveTable={removeIdeData} isPhone={isPhone} isCompact={isCompact} />
               ) : playgroundMode === "sheet" ? (
                 <SpreadsheetEditor workbook={dataIde.workbook} onChange={(workbook) => setDataIde({ workbook })} isPhone={isPhone} />
               ) : (
