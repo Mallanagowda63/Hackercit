@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
-import { extname, join, normalize } from "node:path";
+import { extname, join } from "node:path";
 import { spawn } from "node:child_process";
 import Babel from "@babel/standalone";
 
@@ -12,6 +12,15 @@ const defaultBackendProxyBase = `http://127.0.0.1:${backendPort}`;
 const backendProxyBase = (process.env.BACKEND_API_PROXY_URL || defaultBackendProxyBase).replace(/\/+$/, "");
 const shouldStartBackend = process.env.START_BACKEND !== "false" && backendProxyBase === defaultBackendProxyBase;
 let backendProcess = null;
+
+// The only files served from the project folder, by URL path. Nothing else in it
+// (backend/.env, source code, logs) is ever sent to a browser.
+const PUBLIC_FILES = new Map([
+  ["/index.html", "index.html"],
+  ["/favicon.svg", "favicon.svg"],
+  ["/scholarlogic-logo.png", "scholarlogic-logo.png"],
+  ["/web-runtime.js", "web-runtime.js"],
+]);
 
 const contentTypes = {
   ".html": "text/html; charset=utf-8",
@@ -249,20 +258,27 @@ createServer(async (req, res) => {
     return;
   }
 
+  // Only listed public files are served. Page routes without an extension (/admin, /test/<id>,
+  // /code) get the app; any other path with an extension is a 404.
   const reqPath = pathname === "/" ? "/index.html" : pathname || "/index.html";
-  const safePath = normalize(reqPath).replace(/^(\.\.[/\\])+/, "");
-  let filePath = join(rootDir, safePath);
-
-  if (!existsSync(filePath)) {
-    if (!extname(filePath)) {
-      filePath = join(rootDir, "index.html");
-    } else {
-      if (!res.headersSent) {
-        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-        res.end("Not found");
-      }
-      return;
+  let filePath;
+  if (PUBLIC_FILES.has(reqPath)) {
+    filePath = join(rootDir, PUBLIC_FILES.get(reqPath));
+  } else if (!extname(reqPath)) {
+    filePath = join(rootDir, "index.html");
+  } else {
+    if (!res.headersSent) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not found");
     }
+    return;
+  }
+  if (!existsSync(filePath)) {
+    if (!res.headersSent) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not found");
+    }
+    return;
   }
 
   const contentType = contentTypes[extname(filePath)] || "application/octet-stream";
