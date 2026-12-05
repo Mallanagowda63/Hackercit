@@ -981,9 +981,27 @@
           filterValue: String(chart.filterValue == null ? "" : chart.filterValue).slice(0, 120),
           sort: ["none", "value-desc", "value-asc", "label"].indexOf(chart.sort) !== -1 ? chart.sort : "none",
           limit: Math.max(0, Math.min(100, Number(chart.limit) || 0)),
+          // Student-chosen colours: the main colour, and one per donut slice (by label).
+          color: cleanColor(chart.color),
+          sliceColors: cleanSliceColors(chart.sliceColors),
         };
       }),
     };
+  }
+
+  // Only "#rrggbb" colours are kept.
+  function cleanColor(value) {
+    var text = String(value || "").trim();
+    return /^#[0-9a-f]{6}$/i.test(text) ? text.toLowerCase() : "";
+  }
+  function cleanSliceColors(value) {
+    var result = {};
+    if (!value || typeof value !== "object" || Array.isArray(value)) return result;
+    Object.keys(value).slice(0, 40).forEach(function (label) {
+      var color = cleanColor(value[label]);
+      if (color) result[String(label).slice(0, 80)] = color;
+    });
+    return result;
   }
 
   function passesFilter(value, op, target) {

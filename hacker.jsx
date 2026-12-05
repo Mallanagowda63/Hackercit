@@ -3266,6 +3266,23 @@ function autoChartTitle(chart) {
   return `${measure} by ${chart.x || "category"}${chart.group && chart.group !== "none" ? ` (${chart.group})` : ""}`;
 }
 
+// Donut slices: biggest first, at most 6 plus "Other".
+function pieItems(data) {
+  if (!data || !Array.isArray(data.labels)) return [];
+  let items = data.labels.map((label, i) => ({ label: String(label), value: Math.max(0, data.values[i] || 0) })).sort((a, b) => b.value - a.value);
+  if (items.length > 7) {
+    const rest = items.slice(6).reduce((sum, item) => sum + item.value, 0);
+    items = [...items.slice(0, 6), { label: "Other", value: rest }];
+  }
+  return items;
+}
+
+// A donut slice's colour: the one the student picked for that label, or the palette colour.
+function sliceColor(chart, label, index) {
+  const picked = chart?.sliceColors && chart.sliceColors[label];
+  return /^#[0-9a-f]{6}$/i.test(picked || "") ? picked : CHART_COLORS[index % CHART_COLORS.length];
+}
+
 function ChartView({ chart, tables, height = 240 }) {
   const tools = dataTools();
   const ref = useRef(null);
@@ -3273,6 +3290,8 @@ function ChartView({ chart, tables, height = 240 }) {
   const [tip, setTip] = useState(null);
   const data = useMemo(() => (tools ? tools.chartData(chart, tables) : { error: "Charts could not load." }), [chart, tables]);
   const textColor = "#a3a3a3";
+  // The colour the student picked for this chart (default: the first palette colour).
+  const mainColor = /^#[0-9a-f]{6}$/i.test(chart.color || "") ? chart.color : CHART_COLORS[0];
   const grid = "#2a2a2a";
   const showTip = (e, text) => {
     const box = ref.current?.getBoundingClientRect();
@@ -3287,7 +3306,7 @@ function ChartView({ chart, tables, height = 240 }) {
   } else if (chart.type === "kpi") {
     body = (
       <div style={{ height: Math.min(height, 130), display: "flex", flexDirection: "column", justifyContent: "center", padding: "0 6px" }}>
-        <div style={{ fontSize: 38, fontWeight: 700, color: "#f2f2f2", letterSpacing: "-0.02em", fontVariantNumeric: "tabular-nums" }}>{formatDataNumber(data.value)}</div>
+        <div style={{ fontSize: 38, fontWeight: 700, color: chart.color ? mainColor : "#f2f2f2", letterSpacing: "-0.02em", fontVariantNumeric: "tabular-nums" }}>{formatDataNumber(data.value)}</div>
         <div style={{ fontSize: 12.5, color: textColor, marginTop: 4 }}>from {data.rows} row{data.rows === 1 ? "" : "s"}{chart.filterField && chart.filterValue !== "" ? ` where ${chart.filterField} ${chart.filterOp} ${chart.filterValue}` : ""}</div>
       </div>
     );
@@ -3310,18 +3329,14 @@ function ChartView({ chart, tables, height = 240 }) {
           {ticks.map((t) => <text key={`x${t}`} x={sx(minX + t * (maxX - minX))} y={height - pad.b + 16} textAnchor="middle" fontSize="11" fill={textColor}>{formatDataNumber(minX + t * (maxX - minX), true)}</text>)}
           <text x={(pad.l + width - pad.r) / 2} y={height - 4} textAnchor="middle" fontSize="11" fill={textColor}>{chart.x}</text>
           {pts.map((p, i) => (
-            <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r="4.5" fill={CHART_COLORS[0]} fillOpacity="0.8" stroke="#181818" strokeWidth="1.5"
+            <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r="4.5" fill={mainColor} fillOpacity="0.8" stroke="#181818" strokeWidth="1.5"
               onMouseMove={(e) => showTip(e, `${chart.x}: ${formatDataNumber(p[0])} · ${chart.y}: ${formatDataNumber(p[1])}`)} onMouseLeave={hideTip} />
           ))}
         </svg>
       );
     }
   } else if (chart.type === "pie") {
-    let items = data.labels.map((label, i) => ({ label, value: Math.max(0, data.values[i] || 0) })).sort((a, b) => b.value - a.value);
-    if (items.length > 7) {
-      const rest = items.slice(6).reduce((s, i) => s + i.value, 0);
-      items = [...items.slice(0, 6), { label: "Other", value: rest }];
-    }
+    const items = pieItems(data);
     const total = items.reduce((s, i) => s + i.value, 0) || 1;
     const size = Math.min(height, 200);
     const r = size / 2 - 4; const inner = r * 0.58; const cx = size / 2; const cy = size / 2;
@@ -3334,7 +3349,7 @@ function ChartView({ chart, tables, height = 240 }) {
       const d = sweep >= Math.PI * 2 - 1e-6
         ? `M ${p(0, r)} A ${r} ${r} 0 1 1 ${p(Math.PI, r)} A ${r} ${r} 0 1 1 ${p(0, r)} M ${p(0, inner)} A ${inner} ${inner} 0 1 0 ${p(Math.PI, inner)} A ${inner} ${inner} 0 1 0 ${p(0, inner)} Z`
         : `M ${p(a0, r)} A ${r} ${r} 0 ${large} 1 ${p(a1, r)} L ${p(a1, inner)} A ${inner} ${inner} 0 ${large} 0 ${p(a0, inner)} Z`;
-      return { ...item, d, color: CHART_COLORS[i % CHART_COLORS.length] };
+      return { ...item, d, color: sliceColor(chart, item.label, i) };
     });
     body = (
       <div style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap", minHeight: size }}>
@@ -3374,7 +3389,7 @@ function ChartView({ chart, tables, height = 240 }) {
               <g key={item.label + i} onMouseMove={(e) => showTip(e, `${item.label}: ${formatDataNumber(item.value)}`)} onMouseLeave={hideTip}>
                 <rect x="0" y={y - 2} width={innerW} height={rowH} fill="transparent" />
                 <text x={labelW - 8} y={y + 13} textAnchor="end" fontSize="11.5" fill="#c9c9c9">{truncate(item.label, 20)}</text>
-                <rect x={labelW} y={y + 2} width={w} height={rowH - 8} rx="3" fill={CHART_COLORS[0]} />
+                <rect x={labelW} y={y + 2} width={w} height={rowH - 8} rx="3" fill={mainColor} />
                 <text x={labelW + w + 6} y={y + 13} fontSize="11.5" fill={textColor} style={{ fontVariantNumeric: "tabular-nums" }}>{formatDataNumber(item.value, true)}</text>
               </g>
             );
@@ -3409,11 +3424,11 @@ function ChartView({ chart, tables, height = 240 }) {
         ))}
         {chart.type === "line" ? (
           <>
-            <polyline points={items.map((item, i) => `${x(i)},${y(item.value)}`).join(" ")} fill="none" stroke={CHART_COLORS[0]} strokeWidth="2" strokeLinejoin="round" />
+            <polyline points={items.map((item, i) => `${x(i)},${y(item.value)}`).join(" ")} fill="none" stroke={mainColor} strokeWidth="2" strokeLinejoin="round" />
             {items.map((item, i) => (
               <g key={item.label + i} onMouseMove={(e) => showTip(e, `${item.label}: ${formatDataNumber(item.value)}`)} onMouseLeave={hideTip}>
                 <rect x={x(i) - band / 2} y={pad.t} width={band} height={plotH} fill="transparent" />
-                <circle cx={x(i)} cy={y(item.value)} r="4" fill={CHART_COLORS[0]} stroke="#181818" strokeWidth="2" />
+                <circle cx={x(i)} cy={y(item.value)} r="4" fill={mainColor} stroke="#181818" strokeWidth="2" />
               </g>
             ))}
           </>
@@ -3425,7 +3440,7 @@ function ChartView({ chart, tables, height = 240 }) {
             return (
               <g key={item.label + i} onMouseMove={(e) => showTip(e, `${item.label}: ${formatDataNumber(item.value)}`)} onMouseLeave={hideTip}>
                 <rect x={x(i) - band / 2} y={pad.t} width={band} height={plotH} fill="transparent" />
-                <rect x={x(i) - bw / 2} y={Math.min(y0, y1)} width={bw} height={Math.max(1, Math.abs(y0 - y1))} rx="3" fill={CHART_COLORS[0]} />
+                <rect x={x(i) - bw / 2} y={Math.min(y0, y1)} width={bw} height={Math.max(1, Math.abs(y0 - y1))} rx="3" fill={mainColor} />
               </g>
             );
           })
@@ -3448,6 +3463,55 @@ function ChartView({ chart, tables, height = 240 }) {
           {tip.text}
         </div>
       )}
+    </div>
+  );
+}
+
+// Colour choice for one chart: swatches, any custom colour, and per-slice colours for donuts.
+const CHART_SWATCHES = [...CHART_COLORS, "#2dd4bf", "#f43f5e", "#a3e635", "#f8fafc", "#94a3b8"];
+function ChartColorPicker({ chart, tables, onChange }) {
+  const tools = dataTools();
+  const current = /^#[0-9a-f]{6}$/i.test(chart.color || "") ? chart.color.toLowerCase() : "";
+  const [hex, setHex] = useState(current);
+  useEffect(() => { setHex(current); }, [current]);
+  const swatch = (color, selected, onPick, title) => (
+    <button key={color} type="button" onClick={onPick} title={title || color} aria-label={`Colour ${color}`} aria-pressed={selected}
+      style={{ width: 22, height: 22, borderRadius: 6, background: color, border: selected ? "2px solid #ffffff" : "1px solid #3a3a3a", boxShadow: selected ? "0 0 0 2px #e8873a" : "none", cursor: "pointer", padding: 0 }} />
+  );
+  if (chart.type === "pie") {
+    const data = tools ? tools.chartData(chart, tables) : null;
+    const items = data && !data.error ? pieItems(data) : [];
+    if (!items.length) return <div style={{ fontSize: 12, color: "#8e8e8e" }}>Choose a category and value first.</div>;
+    const setSlice = (label, color) => onChange({ sliceColors: { ...(chart.sliceColors || {}), [label]: color } });
+    return (
+      <div style={{ display: "grid", gap: 6 }}>
+        {items.map((item, i) => (
+          <label key={item.label} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12.5, color: "#d4d4d4", minWidth: 0 }}>
+            <input type="color" value={sliceColor(chart, item.label, i)} onChange={(e) => setSlice(item.label, e.target.value)} aria-label={`Colour for ${item.label}`}
+              style={{ width: 30, height: 22, padding: 0, border: "1px solid #3a3a3a", borderRadius: 5, background: "transparent", cursor: "pointer", flexShrink: 0 }} />
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.label}</span>
+          </label>
+        ))}
+        {chart.sliceColors && Object.keys(chart.sliceColors).length > 0 && (
+          <button type="button" onClick={() => onChange({ sliceColors: {} })} style={{ justifySelf: "start", background: "transparent", border: "1px solid #333", color: "#d4d4d4", borderRadius: 6, padding: "3px 8px", fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>Default colours</button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div style={{ display: "grid", gap: 8 }}>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        {chart.type === "kpi" && swatch("#f2f2f2", !current, () => onChange({ color: "" }), "Default (white)")}
+        {CHART_SWATCHES.map((color) => swatch(color, current === color.toLowerCase() || (!current && chart.type !== "kpi" && color === CHART_COLORS[0]), () => onChange({ color })))}
+      </div>
+      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+        <input type="color" value={current || (chart.type === "kpi" ? "#f2f2f2" : CHART_COLORS[0])} onChange={(e) => onChange({ color: e.target.value })} aria-label="Pick any colour"
+          style={{ width: 34, height: 26, padding: 0, border: "1px solid #3a3a3a", borderRadius: 6, background: "transparent", cursor: "pointer" }} />
+        <input value={hex} onChange={(e) => { const v = e.target.value.trim(); setHex(v); const full = v.startsWith("#") ? v : `#${v}`; if (/^#[0-9a-f]{6}$/i.test(full)) onChange({ color: full.toLowerCase() }); }}
+          placeholder="#338ced" aria-label="Colour code" maxLength={7}
+          style={{ background: "#111", border: "1px solid #2e2e2e", borderRadius: 6, color: "#ececec", padding: "5px 8px", fontSize: 12.5, fontFamily: "ui-monospace, monospace", width: 90 }} />
+        <span style={{ fontSize: 11.5, color: "#8e8e8e" }}>any colour</span>
+      </div>
     </div>
   );
 }
@@ -3600,6 +3664,20 @@ async function downloadDashboardPng(grid, { title = "", insights = "" } = {}) {
       const img = await loadSvg(svg);
       const s = svg.getBoundingClientRect();
       if (img) ctx.drawImage(img, s.left + originX, s.top + originY, s.width, s.height);
+    }
+    // Coloured boxes outside the charts, such as the donut legend squares.
+    for (const el of card.querySelectorAll("span, div")) {
+      if (el.closest("svg, button, select, input, textarea, label, [data-dash-skip]")) continue;
+      const style = getComputedStyle(el);
+      const bg = style.backgroundColor;
+      if (!bg || bg === "transparent" || /rgba\([^)]*,\s*0\)$/.test(bg)) continue;
+      const area = visibleRect(el, card);
+      if (!area) continue;
+      const er = el.getBoundingClientRect();
+      if (er.width > 40 || er.height > 40) continue;
+      ctx.fillStyle = bg;
+      roundRect(er.left + originX, er.top + originY, er.width, er.height, Math.min(parseFloat(style.borderTopLeftRadius) || 0, er.width / 2));
+      ctx.fill();
     }
     // Text outside the charts: card titles, KPI numbers, table cells (buttons and editors are skipped).
     for (const el of card.querySelectorAll("*")) {
@@ -3775,6 +3853,12 @@ function DashboardBuilder({ tables = [], dashboard, onChange, readOnly = false, 
                       <label style={label}>Title</label>
                       <input value={chart.title} onChange={(e) => setChart(chart.id, { title: e.target.value })} placeholder={autoChartTitle(chart)} style={field} />
                     </div>
+                    {chart.type !== "table" && (
+                      <div style={{ gridColumn: "1 / -1" }}>
+                        <label style={label}>{chart.type === "pie" ? "Slice colours" : chart.type === "kpi" ? "Number colour" : "Colour"}</label>
+                        <ChartColorPicker chart={chart} tables={parsed} onChange={(changes) => setChart(chart.id, changes)} />
+                      </div>
+                    )}
                     <div>
                       <label style={label}>Chart</label>
                       <select value={chart.type} onChange={(e) => setChart(chart.id, { type: e.target.value })} style={field}>
