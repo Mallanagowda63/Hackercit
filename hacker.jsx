@@ -1894,9 +1894,9 @@ function WebWorkbench({
     setFileError("");
   };
 
-  const deleteFile = (name) => {
+  const deleteFile = async (name) => {
     if (name.toLowerCase() === "index.html") return;
-    if (!window.confirm(`Delete ${name}? Its code will be lost.`)) return;
+    if (!(await appConfirm(`Delete ${name}? Its code will be lost.`, { okLabel: "Delete", danger: true }))) return;
     const next = (files || []).filter((file) => file.name !== name);
     onChange(next);
     setActiveName(sortWebFiles(next)[0]?.name || "index.html");
@@ -3035,16 +3035,16 @@ function SpreadsheetEditor({ workbook, onChange, readOnly = false, isPhone = fal
     onChange({ ...book, sheets: [...book.sheets, { name: `Sheet${n}`, cells: {} }] });
     setSheetIndex(book.sheets.length);
   };
-  const renameSheet = (index) => {
+  const renameSheet = async (index) => {
     if (readOnly) return;
-    const name = window.prompt("Sheet name (letters, numbers, _):", book.sheets[index].name);
+    const name = await appPrompt("Sheet name (letters, numbers, _):", book.sheets[index].name);
     const clean = String(name || "").trim().replace(/[^A-Za-z0-9_]/g, "_").slice(0, 31);
     if (!clean || book.sheets.some((s, i) => i !== index && s.name.toLowerCase() === clean.toLowerCase())) return;
     onChange({ ...book, sheets: book.sheets.map((s, i) => (i === index ? { ...s, name: clean } : s)) });
   };
-  const deleteSheet = () => {
+  const deleteSheet = async () => {
     if (readOnly || book.sheets.length < 2) return;
-    if (!window.confirm(`Delete the sheet "${sheet.name}"? Formulas that use it will show #REF!. You can undo with Ctrl+Z.`)) return;
+    if (!(await appConfirm(`Delete the sheet "${sheet.name}"? Formulas that use it will show #REF!. You can undo with Ctrl+Z.`, { okLabel: "Delete", danger: true }))) return;
     historyRef.current = [...historyRef.current.slice(-49), book];
     onChange({ ...book, sheets: book.sheets.filter((_, i) => i !== activeIndex) });
     setSheetIndex(Math.max(0, activeIndex - 1));
@@ -3456,6 +3456,69 @@ const CHART_TYPE_OPTIONS = [
   ["kpi", "KPI number"], ["bar", "Bar (horizontal)"], ["column", "Column"], ["line", "Line (trend)"], ["pie", "Donut / share"], ["scatter", "Scatter"], ["table", "Table"],
 ];
 
+// In-page replacements for window.confirm / prompt / alert. Browser pop-ups take the page out of
+// full screen (and count as leaving the test), so anything a student can click during a test uses
+// these instead. Each returns a Promise: confirm → true/false, prompt → text or null, alert → undefined.
+function showAppDialog({ message, input = null, okLabel = "OK", cancelLabel = "Cancel", danger = false, showCancel = true }) {
+  return new Promise((resolve) => {
+    const host = document.fullscreenElement && document.fullscreenElement !== document.documentElement ? document.fullscreenElement : document.body;
+    const previousFocus = document.activeElement;
+    const overlay = document.createElement("div");
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;padding:16px;font-family:inherit";
+    const panel = document.createElement("div");
+    panel.style.cssText = "background:#1c1c1c;border:1px solid #333;border-radius:12px;padding:20px;max-width:420px;width:100%;box-shadow:0 18px 50px rgba(0,0,0,0.5);color:#ececec;font-size:14.5px;line-height:1.55";
+    const text = document.createElement("div");
+    text.style.cssText = "white-space:pre-wrap;margin-bottom:16px";
+    text.textContent = message;
+    panel.appendChild(text);
+    let field = null;
+    if (input !== null) {
+      field = document.createElement("input");
+      field.value = input;
+      field.style.cssText = "width:100%;box-sizing:border-box;background:#111;border:1px solid #3a3a3a;border-radius:7px;color:#f2f2f2;padding:8px 10px;font-size:14px;font-family:inherit;margin:-4px 0 16px";
+      panel.appendChild(field);
+    }
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
+    const button = (label, primary) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.style.cssText = `border-radius:7px;padding:7px 16px;font-size:13.5px;font-weight:600;cursor:pointer;font-family:inherit;${primary ? `background:${danger ? "#dc2626" : "#e8873a"};border:1px solid transparent;color:#fff` : "background:transparent;border:1px solid #444;color:#d4d4d4"}`;
+      return b;
+    };
+    const finish = (value) => {
+      document.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+      try { previousFocus?.focus?.(); } catch { /* element gone */ }
+      resolve(value);
+    };
+    const ok = button(okLabel, true);
+    ok.onclick = () => finish(input !== null ? field.value : true);
+    if (showCancel) {
+      const cancel = button(cancelLabel, false);
+      cancel.onclick = () => finish(input !== null ? null : false);
+      row.appendChild(cancel);
+    }
+    row.appendChild(ok);
+    panel.appendChild(row);
+    overlay.appendChild(panel);
+    const onKey = (e) => {
+      if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); ok.click(); }
+      else if (e.key === "Escape" && showCancel) { e.preventDefault(); e.stopPropagation(); finish(input !== null ? null : false); }
+    };
+    document.addEventListener("keydown", onKey, true);
+    host.appendChild(overlay);
+    (field || ok).focus();
+    if (field) field.select();
+  });
+}
+const appConfirm = (message, options = {}) => showAppDialog({ message, ...options });
+const appPrompt = (message, value = "") => showAppDialog({ message, input: String(value ?? "") });
+const appAlert = (message) => showAppDialog({ message, showCancel: false });
+
 // Draws the dashboard as it looks on screen (title, every chart card, KPI numbers, tables,
 // insights) into one PNG image and downloads it. Charts are SVG, so they stay sharp.
 async function downloadDashboardPng(grid, { title = "", insights = "" } = {}) {
@@ -3609,7 +3672,7 @@ function DashboardBuilder({ tables = [], dashboard, onChange, readOnly = false, 
     try {
       await downloadDashboardPng(gridRef.current, { title: d.title, insights: d.insights });
     } catch (error) {
-      window.alert(error.message || "Could not download the dashboard.");
+      appAlert(error.message || "Could not download the dashboard.");
     } finally {
       setDownloading(false);
     }
@@ -3700,7 +3763,7 @@ function DashboardBuilder({ tables = [], dashboard, onChange, readOnly = false, 
                     <button type="button" onClick={() => setEditingId(editing ? null : chart.id)} style={{ ...smallButton, color: editing ? "#e8873a" : "#d4d4d4" }}>{editing ? "Done" : "Edit"}</button>
                     <button type="button" disabled={index === 0} onClick={() => { const list = [...d.charts]; [list[index - 1], list[index]] = [list[index], list[index - 1]]; update({ charts: list }); }} aria-label="Move earlier" title="Move earlier" style={smallButton}>↑</button>
                     <button type="button" onClick={() => { const copy = { ...chart, id: `chart-${Date.now().toString(36)}` }; const list = [...d.charts]; list.splice(index + 1, 0, copy); update({ charts: list }); }} title="Duplicate" style={smallButton}>Copy</button>
-                    <button type="button" onClick={() => { if (window.confirm("Delete this chart?")) update({ charts: d.charts.filter((c) => c.id !== chart.id) }); }} aria-label="Delete chart" title="Delete" style={{ ...smallButton, color: "#ff8a8a" }}>✕</button>
+                    <button type="button" onClick={async () => { if (await appConfirm("Delete this chart?", { okLabel: "Delete", danger: true })) update({ charts: d.charts.filter((c) => c.id !== chart.id) }); }} aria-label="Delete chart" title="Delete" style={{ ...smallButton, color: "#ff8a8a" }}>✕</button>
                   </div>
                 )}
               </div>
@@ -9735,7 +9798,7 @@ function CodingPlatform() {
     }
     const inExam = problemNavigationSource === "contest" && contestEntered;
     const testId = inExam ? (activeContestAssignment?.id || null) : null;
-    if (p.type !== "sql" && isSubmit && !window.confirm(inExam ? "Submit this answer? You can still change it and submit again before the test ends." : "Send this answer to your teacher for marking?")) return;
+    if (p.type !== "sql" && isSubmit && !(await appConfirm(inExam ? "Submit this answer? You can still change it and submit again before the test ends." : "Send this answer to your teacher for marking?"))) return;
     if (isSubmit) setSubmitting(true); else setRunning(true);
     const answer = dataAnswer;
     try {
@@ -19913,7 +19976,7 @@ function CodingPlatform() {
                   isCompact={isCompact}
                   toolbarExtra={(
                     <button type="button" className="dv-ws-btn" title="Go back to the starter query"
-                      onClick={() => { if (window.confirm("Reset the query? Your changes will be lost.")) { setDataAnswer(emptyDataAnswer(p)); setDataCheckResult(null); } }}
+                      onClick={async () => { if (await appConfirm("Reset the query? Your changes will be lost.", { okLabel: "Reset" })) { setDataAnswer(emptyDataAnswer(p)); setDataCheckResult(null); } }}
                       style={{ background:"transparent", border:"1px solid #333", color:"#d4d4d4", padding:"4px 9px", borderRadius:6, fontSize:12.5, cursor:"pointer", fontFamily:"inherit" }}>
                       Reset
                     </button>
@@ -19939,7 +20002,7 @@ function CodingPlatform() {
                 isCompact={isCompact}
                 toolbarExtra={(
                   <button type="button" className="dv-ws-btn" title="Go back to the starter files"
-                    onClick={() => { if (window.confirm("Reset every file to the starter code? Your changes will be lost.")) { setWebFiles(cloneWebFiles(p.webFiles)); setWebCheckResult(null); } }}
+                    onClick={async () => { if (await appConfirm("Reset every file to the starter code? Your changes will be lost.", { okLabel: "Reset" })) { setWebFiles(cloneWebFiles(p.webFiles)); setWebCheckResult(null); } }}
                     style={{ background:"transparent", border:"1px solid #333", color:"#d4d4d4", padding:"4px 9px", borderRadius:6, fontSize:12.5, cursor:"pointer", fontFamily:"inherit" }}>
                     Reset
                   </button>
