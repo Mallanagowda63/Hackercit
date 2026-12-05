@@ -3456,6 +3456,141 @@ const CHART_TYPE_OPTIONS = [
   ["kpi", "KPI number"], ["bar", "Bar (horizontal)"], ["column", "Column"], ["line", "Line (trend)"], ["pie", "Donut / share"], ["scatter", "Scatter"], ["table", "Table"],
 ];
 
+// Draws the dashboard as it looks on screen (title, every chart card, KPI numbers, tables,
+// insights) into one PNG image and downloads it. Charts are SVG, so they stay sharp.
+async function downloadDashboardPng(grid, { title = "", insights = "" } = {}) {
+  if (!grid) return;
+  const scale = 2;
+  const pad = 28;
+  const box = grid.getBoundingClientRect();
+  const width = Math.ceil(box.width) + pad * 2;
+  const fontFamily = getComputedStyle(grid).fontFamily || "sans-serif";
+  const measure = document.createElement("canvas").getContext("2d");
+  const wrap = (text, maxWidth, font) => {
+    measure.font = font;
+    const lines = [];
+    String(text || "").split("\n").forEach((paragraph) => {
+      let line = "";
+      paragraph.split(/\s+/).forEach((word) => {
+        const next = line ? `${line} ${word}` : word;
+        if (line && measure.measureText(next).width > maxWidth) { lines.push(line); line = word; } else line = next;
+      });
+      lines.push(line);
+    });
+    return lines;
+  };
+  const titleFont = `600 22px ${fontFamily}`;
+  const bodyFont = `14px ${fontFamily}`;
+  const titleHeight = 56;
+  const insightLines = insights.trim() ? wrap(insights.trim(), width - pad * 2 - 28, bodyFont) : [];
+  const insightsHeight = insightLines.length ? 56 + insightLines.length * 22 : 0;
+  const height = titleHeight + Math.ceil(box.height) + insightsHeight + pad * 2;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+  ctx.fillStyle = "#131313";
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = "#f2f2f2";
+  ctx.font = titleFont;
+  ctx.textBaseline = "top";
+  ctx.fillText(title || "Dashboard", pad, pad);
+  const originX = pad - box.left;
+  const originY = pad + titleHeight - box.top;
+  const roundRect = (x, y, w, h, r) => { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); };
+  const loadSvg = (svg) => new Promise((resolve) => {
+    const copy = svg.cloneNode(true);
+    const rect = svg.getBoundingClientRect();
+    copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    copy.setAttribute("width", rect.width);
+    copy.setAttribute("height", rect.height);
+    copy.style.fontFamily = fontFamily;
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(copy))}`;
+  });
+  // The visible part of an element: scrolling boxes (like a long table) cut off what is hidden.
+  const visibleRect = (el, card) => {
+    let { left, top, right, bottom } = el.getBoundingClientRect();
+    for (let node = el.parentElement; node && node !== card.parentElement; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.overflow !== "visible" || style.overflowY !== "visible") {
+        const r = node.getBoundingClientRect();
+        left = Math.max(left, r.left); top = Math.max(top, r.top); right = Math.min(right, r.right); bottom = Math.min(bottom, r.bottom);
+      }
+    }
+    return right > left && bottom > top ? { left, top, right, bottom } : null;
+  };
+
+  for (const card of grid.querySelectorAll("[data-dash-card]")) {
+    const r = card.getBoundingClientRect();
+    roundRect(r.left + originX, r.top + originY, r.width, r.height, 12);
+    ctx.fillStyle = "#181818"; ctx.fill();
+    ctx.strokeStyle = "#262626"; ctx.lineWidth = 1; ctx.stroke();
+    ctx.save();
+    roundRect(r.left + originX, r.top + originY, r.width, r.height, 12);
+    ctx.clip();
+    for (const svg of card.querySelectorAll("svg")) {
+      const img = await loadSvg(svg);
+      const s = svg.getBoundingClientRect();
+      if (img) ctx.drawImage(img, s.left + originX, s.top + originY, s.width, s.height);
+    }
+    // Text outside the charts: card titles, KPI numbers, table cells (buttons and editors are skipped).
+    for (const el of card.querySelectorAll("*")) {
+      if (el.closest("svg, button, select, input, textarea, label, [data-dash-skip]")) continue;
+      const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join("").trim();
+      if (!own) continue;
+      const style = getComputedStyle(el);
+      if (style.visibility === "hidden" || style.display === "none") continue;
+      const area = visibleRect(el, card);
+      if (!area) continue;
+      const er = el.getBoundingClientRect();
+      ctx.save();
+      ctx.beginPath(); ctx.rect(area.left + originX, area.top + originY, area.right - area.left, area.bottom - area.top); ctx.clip();
+      ctx.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${fontFamily}`;
+      ctx.fillStyle = style.color;
+      ctx.textBaseline = "middle";
+      const padLeft = parseFloat(style.paddingLeft) || 0;
+      const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.3;
+      const text = el.textContent.trim() === own ? el.textContent.trim() : own;
+      const right = style.textAlign === "right" || style.textAlign === "end";
+      ctx.textAlign = right ? "right" : "left";
+      const x = right ? er.right - (parseFloat(style.paddingRight) || 0) + originX : er.left + padLeft + originX;
+      const lines = er.height > lineHeight * 1.6 ? wrap(text, er.width - padLeft, ctx.font) : [text];
+      const top = er.top + (parseFloat(style.paddingTop) || 0) + originY;
+      lines.forEach((line, i) => ctx.fillText(line, x, lines.length === 1 ? er.top + er.height / 2 + originY : top + lineHeight * (i + 0.5)));
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  if (insightLines.length) {
+    const y = pad + titleHeight + Math.ceil(box.height) + 8;
+    roundRect(pad, y, width - pad * 2, insightsHeight - 8, 12);
+    ctx.fillStyle = "#181818"; ctx.fill();
+    ctx.strokeStyle = "#262626"; ctx.stroke();
+    ctx.textAlign = "left"; ctx.textBaseline = "top";
+    ctx.fillStyle = "#ececec"; ctx.font = `600 15px ${fontFamily}`;
+    ctx.fillText("Insights", pad + 14, y + 14);
+    ctx.fillStyle = "#d4d4d4"; ctx.font = bodyFont;
+    insightLines.forEach((line, i) => ctx.fillText(line, pad + 14, y + 42 + i * 22));
+  }
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) throw new Error("Could not create the image.");
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${(title || "dashboard").replace(/[^A-Za-z0-9 _-]+/g, "").trim().replace(/\s+/g, "_") || "dashboard"}.png`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
 function DashboardBuilder({ tables = [], dashboard, onChange, readOnly = false, isPhone = false }) {
   const tools = dataTools();
   const tablesKey = JSON.stringify(tables);
@@ -3463,7 +3598,22 @@ function DashboardBuilder({ tables = [], dashboard, onChange, readOnly = false, 
   const d = dashboard && typeof dashboard === "object" ? { title: dashboard.title || "", charts: Array.isArray(dashboard.charts) ? dashboard.charts : [], insights: dashboard.insights || "" } : { title: "", charts: [], insights: "" };
   const [editingId, setEditingId] = useState(null);
   const [dataView, setDataView] = useState("");
+  const [downloading, setDownloading] = useState(false);
+  const gridRef = useRef(null);
   const update = (changes) => onChange({ ...d, ...changes });
+  const downloadImage = async () => {
+    setDownloading(true);
+    setEditingId(null);
+    // Wait for the chart editor to close so the image shows only the charts.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    try {
+      await downloadDashboardPng(gridRef.current, { title: d.title, insights: d.insights });
+    } catch (error) {
+      window.alert(error.message || "Could not download the dashboard.");
+    } finally {
+      setDownloading(false);
+    }
+  };
   const setChart = (chartId, changes) => update({ charts: d.charts.map((chart) => (chart.id === chartId ? { ...chart, ...changes } : chart)) });
   const addChart = (type) => {
     const table = parsed[0];
@@ -3501,6 +3651,10 @@ function DashboardBuilder({ tables = [], dashboard, onChange, readOnly = false, 
           <option value="">View data…</option>
           {parsed.map((t) => <option key={t.name} value={t.name}>{t.name} ({t.rows.length} rows)</option>)}
         </select>
+        <button type="button" onClick={downloadImage} disabled={!d.charts.length || downloading} title="Download the dashboard as a PNG image"
+          style={{ ...smallButton, padding: "7px 12px", fontSize: 12.5, color: d.charts.length ? "#e8873a" : "#6e6e6e", borderColor: d.charts.length ? "rgba(232, 135, 58, 0.5)" : "#333", cursor: d.charts.length ? "pointer" : "not-allowed" }}>
+          {downloading ? "Preparing…" : "⬇ Download PNG"}
+        </button>
       </div>
       {dataView && (() => {
         const t = parsed.find((item) => item.name === dataView);
@@ -3530,7 +3684,7 @@ function DashboardBuilder({ tables = [], dashboard, onChange, readOnly = false, 
         </div>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: isPhone ? "1fr" : "repeat(auto-fill, minmax(380px, 1fr))", gap: 14, marginBottom: 16 }}>
+      <div ref={gridRef} style={{ display: "grid", gridTemplateColumns: isPhone ? "1fr" : "repeat(auto-fill, minmax(380px, 1fr))", gap: 14, marginBottom: 16 }}>
         {d.charts.map((chart, index) => {
           const editing = !readOnly && editingId === chart.id;
           const table = tableOf(chart);
@@ -3538,7 +3692,7 @@ function DashboardBuilder({ tables = [], dashboard, onChange, readOnly = false, 
           const numberColumns = columns.filter((c) => c.type !== "TEXT");
           const looksLikeDate = table && table.rows.slice(0, 5).some((row) => Boolean(tools && tools.dateKey(row[columns.findIndex((c) => c.name === chart.x)])));
           return (
-            <div key={chart.id} style={{ gridColumn: editing && !isPhone ? "1 / -1" : "auto", border: `1px solid ${editing ? "#e8873a" : "#262626"}`, borderRadius: 12, background: "#181818", padding: 14, minWidth: 0 }}>
+            <div key={chart.id} data-dash-card="" style={{ gridColumn: editing && !isPhone ? "1 / -1" : "auto", border: `1px solid ${editing ? "#e8873a" : "#262626"}`, borderRadius: 12, background: "#181818", padding: 14, minWidth: 0 }}>
               <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginBottom: 10 }}>
                 <div style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, color: "#ececec" }}>{chart.title || autoChartTitle(chart)}</div>
                 {!readOnly && (
@@ -5858,6 +6012,8 @@ function CodingPlatform() {
   const [dataCheckResult, setDataCheckResult] = useState(null);
   const [dataPracticeStatus, setDataPracticeStatus] = useState(null);
   const [dataQuestionEditor, setDataQuestionEditor] = useState(null);
+  // Create New Test: which kind of test is being built (filters the question list).
+  const [testTypeFilter, setTestTypeFilter] = useState("all");
   const [dataAnswerView, setDataAnswerView]   = useState(null);
   const [activeTab, setActiveTab]             = useState("description");
   const [consoleTab, setConsoleTab]           = useState("testcase");
@@ -15902,8 +16058,10 @@ function CodingPlatform() {
             isPhone={isPhone}
             onClose={() => setWebQuestionEditor(null)}
             onSaved={async (saved, wasEdit) => {
+              const addToTest = webQuestionEditor?.addToTest && !wasEdit && saved?.id;
               setWebQuestionEditor(null);
-              setPortalMessage(wasEdit ? `Saved "${saved?.title || "web project question"}".` : `Added the web project question "${saved?.title || ""}". Add it to a test from the Question Bank.`);
+              if (addToTest) setAdminCreateForm((prev) => (prev.questions.includes(saved.id) ? prev : { ...prev, questions: [...prev.questions, saved.id] }));
+              setPortalMessage(wasEdit ? `Saved "${saved?.title || "web project question"}".` : addToTest ? `Added the web project question "${saved?.title || ""}" and selected it for this test.` : `Added the web project question "${saved?.title || ""}". Add it to a test from the Question Bank.`);
               setQuestionTypeFilter("web");
               try { await loadProblemBank(); } catch {}
             }}
@@ -15916,8 +16074,10 @@ function CodingPlatform() {
             isPhone={isPhone}
             onClose={() => setDataQuestionEditor(null)}
             onSaved={async (saved, wasEdit) => {
+              const addToTest = dataQuestionEditor?.addToTest && !wasEdit && saved?.id;
               setDataQuestionEditor(null);
-              setPortalMessage(wasEdit ? `Saved "${saved?.title || "data question"}".` : `Added the data analytics question "${saved?.title || ""}". Students can practise it now, and you can add it to a test from the Question Bank.`);
+              if (addToTest) setAdminCreateForm((prev) => (prev.questions.includes(saved.id) ? prev : { ...prev, questions: [...prev.questions, saved.id] }));
+              setPortalMessage(wasEdit ? `Saved "${saved?.title || "data question"}".` : addToTest ? `Added the data analyst question "${saved?.title || ""}" with its data set and selected it for this test.` : `Added the data analytics question "${saved?.title || ""}". Students can practise it now, and you can add it to a test from the Question Bank.`);
               setQuestionTypeFilter("data");
               try { await loadProblemBank(); } catch {}
             }}
@@ -16705,16 +16865,57 @@ function CodingPlatform() {
                     </div>
                   </div>
                   <div>
-                    <label style={S.adminFieldLabel}>Select & Reorder Assessment Questions (Theory + Coding)</label>
+                    <label style={S.adminFieldLabel}>Test type</label>
+                    <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginBottom:10 }}>
+                      {[["all", "All questions"], ["coding", "Coding"], ["theory", "MCQ"], ["web", "🌐 Web project"], ["data", "📊 Data analyst"]].map(([id, label]) => (
+                        <button key={id} type="button" onClick={() => setTestTypeFilter(id)} aria-pressed={testTypeFilter === id}
+                          style={{ ...S.adminButton(testTypeFilter === id ? "primary" : "default"), padding:"6px 12px", fontSize:12, fontWeight:700 }}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {testTypeFilter === "data" && (
+                      <div style={{ ...S.adminSubCard, display:"flex", flexWrap:"wrap", gap:8, alignItems:"center", justifyContent:"space-between", marginBottom:10, borderColor:"rgba(180, 83, 9, 0.35)" }}>
+                        <span style={{ fontSize:12.5, color:ADMIN_THEME.textSecondary, flex:"1 1 240px" }}>
+                          Data analyst test: add a question, upload its data set as a CSV file (in Excel: File → Save As → CSV), then tick it below. SQL answers are checked automatically; Excel and dashboard answers are marked by you.
+                        </span>
+                        <div style={{ display:"flex", gap:6, flexWrap:"wrap" }}>
+                          {[["sql", "+ SQL question"], ["excel", "+ Excel question"], ["dashboard", "+ Dashboard question"]].map(([type, label]) => (
+                            <button key={type} type="button" onClick={() => setDataQuestionEditor({ problem: null, type, addToTest: true })}
+                              style={{ ...S.adminButton("default"), padding:"6px 12px", fontSize:12, fontWeight:700, color:"#b45309", borderColor:"rgba(180, 83, 9, 0.4)" }}>
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {testTypeFilter === "web" && (
+                      <div style={{ ...S.adminSubCard, display:"flex", flexWrap:"wrap", gap:8, alignItems:"center", justifyContent:"space-between", marginBottom:10, borderColor:"rgba(13, 148, 136, 0.35)" }}>
+                        <span style={{ fontSize:12.5, color:ADMIN_THEME.textSecondary, flex:"1 1 240px" }}>
+                          Web project test: add a question (HTML/CSS/JS or full stack) with its starter files and checks, then tick it below.
+                        </span>
+                        <button type="button" onClick={() => setWebQuestionEditor({ problem: null, addToTest: true })}
+                          style={{ ...S.adminButton("default"), padding:"6px 12px", fontSize:12, fontWeight:700, color:"#0d9488", borderColor:"rgba(13, 148, 136, 0.4)" }}>
+                          + Web project question
+                        </button>
+                      </div>
+                    )}
+                    <label style={S.adminFieldLabel}>Select & Reorder Assessment Questions</label>
 
                     <div style={{ maxHeight:260, overflowY:"auto", display:"grid", gap:10, paddingRight:4 }}>
                       {problemBankLoading ? (
                         <div style={{ color:ADMIN_THEME.textSecondary, fontSize:13 }}>Loading database questions...</div>
                       ) : problemBank.length ? (
-                        problemBank.map((problem) => {
+                        problemBank.filter((problem) => {
+                          // Selected questions always stay visible so they can be reordered or removed.
+                          if (testTypeFilter === "all" || adminCreateForm.questions.includes(problem.dbId)) return true;
+                          const type = problem.type || (Array.isArray(problem.options) && problem.options.length ? "theory" : "coding");
+                          return testTypeFilter === "data" ? isDataProblemType(type) : type === testTypeFilter;
+                        }).map((problem) => {
                           const checked = adminCreateForm.questions.includes(problem.dbId);
                           const probType = problem.type || (Array.isArray(problem.options) && problem.options.length ? "theory" : "coding");
                           const isTheory = probType === "theory";
+                          const typeBadge = { theory: ["THEORY", "#8b5cf6"], web: ["WEB PROJECT", "#0d9488"], sql: ["SQL", "#b45309"], excel: ["EXCEL", "#15803d"], dashboard: ["DASHBOARD", "#c2410c"] }[probType] || ["CODING", "#2563eb"];
                           const selectedIdx = adminCreateForm.questions.indexOf(problem.dbId);
 
                           return (
@@ -16734,12 +16935,12 @@ function CodingPlatform() {
                                         fontWeight: 800,
                                         padding: "1px 6px",
                                         borderRadius: 999,
-                                        background: isTheory ? "rgba(139, 92, 246, 0.14)" : "rgba(37, 99, 235, 0.14)",
-                                        color: isTheory ? "#8b5cf6" : "#2563eb",
-                                        border: `1px solid ${isTheory ? "rgba(139, 92, 246, 0.3)" : "rgba(37, 99, 235, 0.3)"}`,
+                                        background: `${typeBadge[1]}24`,
+                                        color: typeBadge[1],
+                                        border: `1px solid ${typeBadge[1]}55`,
                                       }}
                                     >
-                                      {isTheory ? "THEORY" : "CODING"}
+                                      {typeBadge[0]}
                                     </span>
                                     {isTheory && (
                                       <span
