@@ -15464,47 +15464,66 @@ function CodingPlatform() {
       if (nextCatalog) openProblem(nextCatalog, "catalog");
       else openChallenge();
     };
-    const statBox = { background:"rgba(10,10,15,0.65)", border:"1px solid #2a2d40", borderRadius:14, padding:"10px 14px" };
-    const statLabel = { color:"#7a7f9e", fontSize:10.5, fontWeight:700, letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:4 };
+    const percent = total ? Math.round((solvedCount / total) * 100) : 0;
+    const font = "'IBM Plex Sans','Outfit',system-ui,-apple-system,'Segoe UI',sans-serif";
+    const stat = (label, value, color = "#ececec") => (
+      <div style={{ flex:"1 1 0", minWidth:0, padding:"0 4px" }}>
+        <div style={{ color:"#8e8e8e", fontSize:12, marginBottom:4 }}>{label}</div>
+        <div style={{ color, fontSize:isPhone ? 17 : 19, fontWeight:600, fontVariantNumeric:"tabular-nums", whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{value}</div>
+      </div>
+    );
+    const divider = <div style={{ width:1, alignSelf:"stretch", background:"#2a2a2a" }} />;
+    const linkBtn = { background:"none", border:"none", padding:"6px 4px", color:"#a3a3a3", fontFamily:font, fontSize:14, cursor:"pointer" };
     return (
-      <div style={{ ...S.modalBackdrop, zIndex:9000 }} onClick={close}>
+      <div style={{ ...S.modalBackdrop, zIndex:9000, background:"rgba(0,0,0,0.72)", backdropFilter:"blur(4px)" }} onClick={close}>
         <div role="dialog" aria-label="Monthly challenge" data-challenge-popup
           onClick={(e) => e.stopPropagation()}
-          style={{ width:"min(560px, 92vw)", maxHeight:"90vh", overflowY:"auto", borderRadius:24, padding:isPhone ? "22px 18px" : "28px 28px", background:"radial-gradient(circle at top right, rgba(243,201,105,0.25), transparent 45%), radial-gradient(circle at bottom left, rgba(124,106,247,0.28), transparent 50%), #0d0f17", border:"2px solid #f3c969", boxShadow:"0 25px 90px rgba(243,201,105,0.25)", color:"#f5f6ff", display:"grid", gap:16, animation:"modalFadeIn 0.3s ease-out", boxSizing:"border-box" }}>
+          style={{ width:"min(460px, 92vw)", maxHeight:"90vh", overflowY:"auto", borderRadius:16, background:"#161616", border:"1px solid #2a2a2a", boxShadow:"0 30px 80px rgba(0,0,0,0.6)", color:"#ececec", fontFamily:font, animation:"modalFadeIn 0.25s ease-out", boxSizing:"border-box" }}>
           <style>{"@keyframes challengePulse{0%,100%{opacity:1}50%{opacity:0.35}}"}</style>
-          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:12 }}>
-            <div style={{ display:"flex", alignItems:"center", gap:12 }}>
-              <div style={{ fontSize:42, lineHeight:1 }}>🏆</div>
-              <div>
-                <div style={{ display:"flex", alignItems:"center", gap:8 }}>
-                  <span style={{ width:8, height:8, borderRadius:"50%", background:"#ef4444", boxShadow:"0 0 10px #ef4444", animation:"challengePulse 1.4s ease-in-out infinite" }} />
-                  <span style={{ fontSize:11, fontWeight:900, color:"#f3c969", letterSpacing:"0.12em", textTransform:"uppercase" }}>Monthly challenge is live</span>
-                </div>
-                <div style={{ fontSize:isPhone ? 21 : 25, fontWeight:800, color:"#fff4d6", marginTop:3, fontFamily:"'Fraunces',serif", lineHeight:1.15 }}>{challenge.title}</div>
+          {/* Header band */}
+          <div style={{ position:"relative", padding:isPhone ? "22px 20px 20px" : "26px 26px 22px", background:"linear-gradient(135deg, rgba(232,135,58,0.22), rgba(232,135,58,0.04) 60%, transparent)", borderBottom:"1px solid #242424" }}>
+            <button type="button" aria-label="Close" onClick={close}
+              style={{ position:"absolute", top:14, right:14, width:30, height:30, borderRadius:8, border:"none", background:"rgba(255,255,255,0.06)", color:"#a3a3a3", fontSize:15, cursor:"pointer", lineHeight:1 }}>✕</button>
+            <div style={{ display:"inline-flex", alignItems:"center", gap:7, background:"rgba(239,68,68,0.12)", border:"1px solid rgba(239,68,68,0.4)", color:"#fca5a5", borderRadius:999, padding:"3px 10px", fontSize:11.5, fontWeight:600, letterSpacing:"0.06em", marginBottom:14 }}>
+              <span style={{ width:6, height:6, borderRadius:"50%", background:"#ef4444", animation:"challengePulse 1.4s ease-in-out infinite" }} />
+              LIVE NOW · MONTHLY CHALLENGE
+            </div>
+            <div style={{ display:"flex", alignItems:"center", gap:14 }}>
+              <div style={{ width:52, height:52, borderRadius:14, background:"rgba(232,135,58,0.15)", border:"1px solid rgba(232,135,58,0.35)", display:"flex", alignItems:"center", justifyContent:"center", fontSize:28, flexShrink:0 }}>🏆</div>
+              <div style={{ minWidth:0, paddingRight:24 }}>
+                <div style={{ fontSize:isPhone ? 20 : 22, fontWeight:700, lineHeight:1.25, color:"#f5f5f5" }}>{challenge.title}</div>
+                <div style={{ fontSize:13.5, color:"#e8a86a", marginTop:4 }}>Top 3 win a DevOrbit hoodie + gifts 🎁</div>
               </div>
             </div>
-            <button type="button" aria-label="Close" onClick={close} style={{ padding:"6px 12px", borderRadius:999, border:"1px solid #475569", background:"transparent", color:"#cbd5e1", fontSize:13, cursor:"pointer", flexShrink:0 }}>✕</button>
           </div>
-          <div style={{ background:"linear-gradient(120deg, rgba(243,201,105,0.16), rgba(232,135,58,0.12))", border:"1px solid rgba(243,201,105,0.45)", borderRadius:14, padding:"12px 14px", color:"#ffe7b0", fontSize:14.5, fontWeight:700, lineHeight:1.5 }}>
-            🧥 Top 3 coders win a DevOrbit hoodie + gifts 🎁
-          </div>
-          <div style={{ display:"grid", gridTemplateColumns:isPhone ? "1fr 1fr" : "repeat(3, 1fr)", gap:10 }}>
-            <div style={statBox}><div style={statLabel}>⏳ Time left</div><div style={{ fontSize:17, fontWeight:800, color:"#ffd089" }}>{timeLeft || "--"}</div></div>
-            <div style={statBox}><div style={statLabel}>✅ Your progress</div><div style={{ fontSize:17, fontWeight:800 }}>{solvedCount} / {total} solved</div></div>
-            <div style={statBox}><div style={statLabel}>🏅 Your rank</div><div style={{ fontSize:17, fontWeight:800 }}>{challenge.me?.rank ? `#${challenge.me.rank}` : "Not ranked yet"}</div></div>
-          </div>
-          <div style={{ height:8, borderRadius:999, background:"#22263a", overflow:"hidden" }}>
-            <div style={{ width:`${total ? Math.round((solvedCount / total) * 100) : 0}%`, height:"100%", background:"linear-gradient(90deg, #f3c969, #e8873a)", borderRadius:999 }} />
-          </div>
-          <div style={{ color:"#c9cbe2", fontSize:13.5, lineHeight:1.6 }}>
-            {solvedCount ? `Great start! ${total - solvedCount} problem${total - solvedCount === 1 ? "" : "s"} left. Solve them all to climb the board.` : `${total} problem${total === 1 ? "" : "s"} are waiting for you. Every accepted answer puts points on the board.`}
-          </div>
-          <div style={{ display:"flex", gap:12, justifyContent:"flex-end", flexWrap:"wrap" }}>
-            <button type="button" onClick={() => { setChallengePopupDismissed(true); openChallenge(); }} style={{ padding:"12px 18px", borderRadius:12, border:"1px solid #475569", background:"transparent", color:"#cbd5e1", fontWeight:700, fontSize:13.5, cursor:"pointer" }}>View standings</button>
-            <button type="button" onClick={close} style={{ padding:"12px 18px", borderRadius:12, border:"1px solid #475569", background:"transparent", color:"#cbd5e1", fontWeight:700, fontSize:13.5, cursor:"pointer" }}>Maybe later</button>
-            <button type="button" onClick={start} style={{ padding:"12px 24px", borderRadius:12, border:"none", background:"linear-gradient(135deg, #f3c969, #e8873a)", color:"#1a1205", fontWeight:800, fontSize:15, cursor:"pointer", boxShadow:"0 12px 30px rgba(232,135,58,0.35)" }}>
-              {solvedCount ? "Continue challenge →" : "🚀 Start challenge →"}
+          {/* Body */}
+          <div style={{ padding:isPhone ? "20px" : "22px 26px 24px", display:"grid", gap:18 }}>
+            <div style={{ display:"flex", alignItems:"stretch", gap:12 }}>
+              {stat("Time left", timeLeft || "--", "#e8873a")}
+              {divider}
+              {stat("Solved", `${solvedCount} / ${total}`)}
+              {divider}
+              {stat("Your rank", challenge.me?.rank ? `#${challenge.me.rank}` : "—")}
+            </div>
+            <div>
+              <div style={{ height:6, borderRadius:999, background:"#262626", overflow:"hidden" }}>
+                <div style={{ width:`${Math.max(percent, 2)}%`, height:"100%", background:"#e8873a", borderRadius:999, transition:"width 0.4s ease" }} />
+              </div>
+              <div style={{ color:"#8e8e8e", fontSize:13, marginTop:10, lineHeight:1.5 }}>
+                {solvedCount ? `Nice work! ${total - solvedCount} problem${total - solvedCount === 1 ? "" : "s"} left to finish.` : `${total} problem${total === 1 ? "" : "s"} waiting. Every accepted answer earns points.`}
+              </div>
+            </div>
+            <button type="button" onClick={start}
+              style={{ width:"100%", padding:"13px 20px", borderRadius:10, border:"none", background:"#e8873a", color:"#1a1009", fontFamily:font, fontWeight:700, fontSize:15.5, cursor:"pointer" }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = "#f09a52"; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = "#e8873a"; }}>
+              {solvedCount ? "Continue challenge →" : "Start challenge →"}
             </button>
+            <div style={{ display:"flex", justifyContent:"center", alignItems:"center", gap:10, marginTop:-6 }}>
+              <button type="button" onClick={() => { setChallengePopupDismissed(true); openChallenge(); }} style={linkBtn}>View standings</button>
+              <span style={{ color:"#3a3a3a" }}>·</span>
+              <button type="button" onClick={close} style={linkBtn}>Maybe later</button>
+            </div>
           </div>
         </div>
       </div>
