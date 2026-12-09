@@ -6427,6 +6427,7 @@ function CodingPlatform() {
   const [streakInfo, setStreakInfo] = useState(null);
   const [challengeData, setChallengeData] = useState(null);
   const [challengeLoading, setChallengeLoading] = useState(false);
+  const [challengeUpdatedAt, setChallengeUpdatedAt] = useState(null);
   const [challengeError, setChallengeError] = useState("");
   const [playgroundDraft, setPlaygroundDraft] = useState(loadPlaygroundDraft);
   const [playgroundRunning, setPlaygroundRunning] = useState(false);
@@ -8166,6 +8167,7 @@ function CodingPlatform() {
       const data = await performApiRequest("/api/challenges/current");
       setChallengeData(data);
       setChallengeError("");
+      setChallengeUpdatedAt(Date.now());
     } catch (error) {
       setChallengeError(error.message || "Unable to load the monthly challenge.");
     } finally {
@@ -8177,6 +8179,21 @@ function CodingPlatform() {
     setView("challenge");
     loadCurrentChallenge();
   };
+
+  // The challenge page refreshes the standings by itself every 10 minutes while it is open
+  // (and as soon as the student comes back to the tab after it was due).
+  const CHALLENGE_REFRESH_MS = 10 * 60 * 1000;
+  const loadChallengeRef = useRef(loadCurrentChallenge);
+  loadChallengeRef.current = loadCurrentChallenge;
+  useEffect(() => {
+    if (view !== "challenge") return undefined;
+    let lastRun = Date.now();
+    const run = () => { lastRun = Date.now(); loadChallengeRef.current(); };
+    const timer = setInterval(() => { if (document.visibilityState === "visible") run(); }, CHALLENGE_REFRESH_MS);
+    const onVisible = () => { if (document.visibilityState === "visible" && Date.now() - lastRun >= CHALLENGE_REFRESH_MS) run(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+  }, [view]);
 
   const openPlayground = () => {
     setView("playground");
@@ -19320,6 +19337,12 @@ function CodingPlatform() {
     const tone = challenge ? (CHALLENGE_STATUS_TONE[challenge.status] || CHALLENGE_STATUS_TONE.LIVE) : null;
     const timeLeft = challenge ? formatTimeLeft(challenge.status === "LIVE" ? challenge.endsAt : challenge.startsAt) : "";
     const mySolvedIds = new Set((challenge?.me?.solvedProblemIds || []).map(String));
+    // The problem the "Start challenge" button opens: the first one not solved yet.
+    const challengeEntries = (challenge?.problems || []).map((problem) => ({ problem, catalogProblem: problemCatalog.find((item) => sameValue(item.dbId, problem.id)) }));
+    const openable = challengeEntries.filter((entry) => entry.catalogProblem);
+    const nextEntry = openable.find((entry) => !mySolvedIds.has(String(entry.problem.id))) || null;
+    const allSolved = Boolean(openable.length) && !nextEntry;
+    const startChallenge = () => { if (nextEntry && challenge?.status === "LIVE") openProblem(nextEntry.catalogProblem, "catalog"); };
     const cardStyle = { background:"#0f1119", border:"1px solid #22263a", borderRadius:20, padding:"20px 22px" };
     const sectionLabel = { color:"#7a7f9e", fontSize:11.5, fontWeight:700, letterSpacing:"0.14em", textTransform:"uppercase", fontFamily:"'Space Grotesk',sans-serif", marginBottom:12 };
     const prizeTones = [
@@ -19377,6 +19400,28 @@ function CodingPlatform() {
                       </div>
                     ))}
                   </div>
+
+                  {/* How to take part + start button */}
+                  <div style={{ display:"flex", gap:16, flexWrap:"wrap", alignItems:"center", marginTop:22, paddingTop:20, borderTop:"1px solid rgba(255,255,255,0.08)" }}>
+                    {challenge.status === "LIVE" ? (
+                      <button type="button" onClick={startChallenge} disabled={!nextEntry}
+                        style={{ background:nextEntry ? "linear-gradient(135deg, #f3c969, #e8873a)" : "#1f2a1f", color:nextEntry ? "#1a1205" : "#73f0b3", border:nextEntry ? "none" : "1px solid rgba(34,197,94,0.4)", borderRadius:14, padding:"14px 26px", fontSize:16.5, fontWeight:800, cursor:nextEntry ? "pointer" : "default", boxShadow:nextEntry ? "0 12px 30px rgba(232,135,58,0.35)" : "none", fontFamily:"'Outfit',sans-serif" }}>
+                        {allSolved ? "✓ You solved every problem!" : !nextEntry ? "Problems are not available right now" : (challenge.me?.solvedProblemIds || []).length ? `Continue: ${nextEntry.problem.title} →` : "🚀 Start challenge →"}
+                      </button>
+                    ) : (
+                      <div style={{ background:"rgba(10,10,15,0.6)", border:"1px solid #2a2d40", borderRadius:14, padding:"13px 20px", color:"#ffd089", fontWeight:700, fontSize:15 }}>
+                        {challenge.status === "UPCOMING" ? `Opens on ${formatChallengeDate(challenge.startsAt)}` : "This challenge has ended. See the final standings below."}
+                      </div>
+                    )}
+                    <div style={{ display:"flex", gap:isPhone ? 10 : 18, flexWrap:"wrap", color:"#c9cbe2", fontSize:13.5 }}>
+                      {["Open a problem below", "Write your code and press Submit", "Accepted = points on the board"].map((step, i) => (
+                        <span key={step} style={{ display:"inline-flex", alignItems:"center", gap:8 }}>
+                          <span style={{ width:22, height:22, borderRadius:999, background:"rgba(243,201,105,0.16)", border:"1px solid rgba(243,201,105,0.45)", color:"#f3c969", fontSize:12, fontWeight:800, display:"inline-flex", alignItems:"center", justifyContent:"center" }}>{i + 1}</span>
+                          {step}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
                 </div>
 
                 {/* Prizes */}
@@ -19399,7 +19444,7 @@ function CodingPlatform() {
                 <div style={{ display:"grid", gridTemplateColumns: isCompact ? "minmax(0, 1fr)" : "minmax(0, 1fr) minmax(0, 1fr)", gap:20, alignItems:"start" }}>
                   {/* Problems */}
                   <div style={cardStyle}>
-                    <div style={sectionLabel}>Challenge problems</div>
+                    <div style={sectionLabel}>Challenge problems · click one to solve it</div>
                     <div style={{ display:"grid", gap:10 }}>
                       {challenge.problems.map((problem, index) => {
                         const catalogProblem = problemCatalog.find((item) => sameValue(item.dbId, problem.id));
@@ -19419,11 +19464,16 @@ function CodingPlatform() {
                             <div style={{ flex:1, minWidth:0 }}>
                               <div style={{ color:"#eef0ff", fontWeight:700, fontSize:15, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{problem.title}</div>
                               <div style={{ color:"#7a7f9e", fontSize:12, marginTop:3 }}>
-                                {solvedHere ? "✓ Solved for this challenge" : challenge.status === "UPCOMING" ? `Opens ${formatChallengeDate(challenge.startsAt)}` : catalogProblem ? "Click to solve" : "Not available right now"}
+                                {solvedHere ? "✓ Solved for this challenge" : challenge.status === "UPCOMING" ? `Opens ${formatChallengeDate(challenge.startsAt)}` : catalogProblem ? `+${problem.points} points when accepted` : "Not available right now"}
                               </div>
                             </div>
                             <span style={S.badge(difficulty)}>{difficulty}</span>
-                            <span style={{ color:"#ffd089", fontWeight:800, fontSize:13, minWidth:52, textAlign:"right" }}>+{problem.points}</span>
+                            <span style={{ color:"#ffd089", fontWeight:800, fontSize:13, minWidth:44, textAlign:"right" }}>+{problem.points}</span>
+                            {canOpen && (
+                              <span style={{ background:solvedHere ? "transparent" : "#f3c969", color:solvedHere ? "#73f0b3" : "#1a1205", border:solvedHere ? "1px solid rgba(34,197,94,0.45)" : "none", borderRadius:10, padding:"7px 14px", fontSize:13, fontWeight:800, whiteSpace:"nowrap" }}>
+                                {solvedHere ? "Open" : "Solve →"}
+                              </span>
+                            )}
                           </div>
                         );
                       })}
@@ -19438,6 +19488,11 @@ function CodingPlatform() {
                         {challengeLoading ? "Refreshing..." : "↻ Refresh"}
                       </button>
                     </div>
+                    {challenge.status === "LIVE" && challengeUpdatedAt && (
+                      <div style={{ color:"#7a7f9e", fontSize:12, marginTop:-4, marginBottom:12 }}>
+                        Updated at {new Date(challengeUpdatedAt).toLocaleTimeString("en-IN", { hour:"2-digit", minute:"2-digit" })} · refreshes every 10 minutes
+                      </div>
+                    )}
                     {challenge.standings.length ? (
                       <div style={{ display:"grid", gap:8 }}>
                         {challenge.standings.map((row, index) => {
