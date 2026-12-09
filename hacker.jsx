@@ -6426,6 +6426,8 @@ function CodingPlatform() {
   // Daily practice streak, monthly challenge, and the practice IDE.
   const [streakInfo, setStreakInfo] = useState(null);
   const [challengeData, setChallengeData] = useState(null);
+  // The monthly challenge pop-up shows each time a student opens the site, until they solve every problem.
+  const [challengePopupDismissed, setChallengePopupDismissed] = useState(false);
   const [challengeLoading, setChallengeLoading] = useState(false);
   const [challengeUpdatedAt, setChallengeUpdatedAt] = useState(null);
   const [challengeError, setChallengeError] = useState("");
@@ -11147,6 +11149,7 @@ function CodingPlatform() {
     return (
       <nav style={{ borderBottom:"1px solid #222", background:"#131313", flexShrink:0, position:"relative", zIndex:50, fontFamily:"'IBM Plex Sans','Outfit',system-ui,sans-serif" }}>
         <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+        <style>{"@keyframes challengePulse{0%,100%{opacity:1}50%{opacity:0.35}}"}</style>
         <div style={{ padding:`0 ${contained ? pageGutter : isPhone ? 12 : 20}px`, display:"flex", alignItems:"center", gap:isPhone ? 16 : 22, maxWidth:contained ? 1240 : "none", margin:"0 auto", boxSizing:"border-box" }}>
           <button onClick={() => setView("home")} style={{ background:"none", border:"none", padding:"14px 0", cursor:"pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:16, fontWeight:700, flexShrink:0 }}>ScholarLogic</button>
           <div style={{ display:"flex", gap:isPhone ? 16 : 22, overflowX:"auto", flex:"1 1 auto", minWidth:0, scrollbarWidth:"none", marginLeft:isPhone ? 0 : 8 }}>
@@ -11155,7 +11158,16 @@ function CodingPlatform() {
             {link("leaderboard", "Leaderboard", () => openLeaderboard("All"))}
             {link("playground", "IDE", openPlayground)}
             {link("aihire", "AI Hire", openAiHire)}
-            {link("challenge", "Monthly challenge", openChallenge)}
+            {link("challenge", (
+              <span style={{ display:"inline-flex", alignItems:"center", gap:7 }}>
+                🏆 Monthly challenge
+                {challengeNeedsStudent() && (
+                  <span data-challenge-live-badge style={{ display:"inline-flex", alignItems:"center", gap:5, background:"rgba(239,68,68,0.15)", border:"1px solid rgba(239,68,68,0.55)", color:"#fca5a5", borderRadius:999, padding:"1px 8px", fontSize:10.5, fontWeight:800, letterSpacing:"0.08em" }}>
+                    <span style={{ width:6, height:6, borderRadius:"50%", background:"#ef4444", boxShadow:"0 0 8px #ef4444", animation:"challengePulse 1.4s ease-in-out infinite" }} />LIVE
+                  </span>
+                )}
+              </span>
+            ), openChallenge)}
           </div>
           <div style={{ display:"flex", alignItems:"center", gap:isPhone ? 10 : 18, flexShrink:0 }}>
             {extra}
@@ -15428,7 +15440,82 @@ function CodingPlatform() {
     );
   };
 
+  // True while this month's challenge is LIVE and the student still has problems left to solve.
+  function challengeNeedsStudent() {
+    const challenge = challengeData?.challenge;
+    if (!challenge || challenge.status !== "LIVE" || !Array.isArray(challenge.problems) || !challenge.problems.length) return false;
+    if (String(currentUser?.role || "").toLowerCase() === "admin") return false;
+    const solvedIds = new Set((challenge.me?.solvedProblemIds || []).map(String));
+    return challenge.problems.some((problem) => !solvedIds.has(String(problem.id)));
+  }
+
+  function renderChallengePopupModal() {
+    if (challengePopupDismissed || contestEntered || view === "challenge" || view === "admin" || !challengeNeedsStudent()) return null;
+    const challenge = challengeData.challenge;
+    const solvedIds = new Set((challenge.me?.solvedProblemIds || []).map(String));
+    const solvedCount = challenge.problems.filter((problem) => solvedIds.has(String(problem.id))).length;
+    const total = challenge.problems.length;
+    const timeLeft = formatTimeLeft(challenge.endsAt);
+    const nextProblem = challenge.problems.find((problem) => !solvedIds.has(String(problem.id)));
+    const nextCatalog = nextProblem ? problemCatalog.find((item) => sameValue(item.dbId, nextProblem.id)) : null;
+    const close = () => setChallengePopupDismissed(true);
+    const start = () => {
+      setChallengePopupDismissed(true);
+      if (nextCatalog) openProblem(nextCatalog, "catalog");
+      else openChallenge();
+    };
+    const statBox = { background:"rgba(10,10,15,0.65)", border:"1px solid #2a2d40", borderRadius:14, padding:"10px 14px" };
+    const statLabel = { color:"#7a7f9e", fontSize:10.5, fontWeight:700, letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:4 };
+    return (
+      <div style={{ ...S.modalBackdrop, zIndex:9000 }} onClick={close}>
+        <div role="dialog" aria-label="Monthly challenge" data-challenge-popup
+          onClick={(e) => e.stopPropagation()}
+          style={{ width:"min(560px, 92vw)", maxHeight:"90vh", overflowY:"auto", borderRadius:24, padding:isPhone ? "22px 18px" : "28px 28px", background:"radial-gradient(circle at top right, rgba(243,201,105,0.25), transparent 45%), radial-gradient(circle at bottom left, rgba(124,106,247,0.28), transparent 50%), #0d0f17", border:"2px solid #f3c969", boxShadow:"0 25px 90px rgba(243,201,105,0.25)", color:"#f5f6ff", display:"grid", gap:16, animation:"modalFadeIn 0.3s ease-out", boxSizing:"border-box" }}>
+          <style>{"@keyframes challengePulse{0%,100%{opacity:1}50%{opacity:0.35}}"}</style>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:12 }}>
+            <div style={{ display:"flex", alignItems:"center", gap:12 }}>
+              <div style={{ fontSize:42, lineHeight:1 }}>🏆</div>
+              <div>
+                <div style={{ display:"flex", alignItems:"center", gap:8 }}>
+                  <span style={{ width:8, height:8, borderRadius:"50%", background:"#ef4444", boxShadow:"0 0 10px #ef4444", animation:"challengePulse 1.4s ease-in-out infinite" }} />
+                  <span style={{ fontSize:11, fontWeight:900, color:"#f3c969", letterSpacing:"0.12em", textTransform:"uppercase" }}>Monthly challenge is live</span>
+                </div>
+                <div style={{ fontSize:isPhone ? 21 : 25, fontWeight:800, color:"#fff4d6", marginTop:3, fontFamily:"'Fraunces',serif", lineHeight:1.15 }}>{challenge.title}</div>
+              </div>
+            </div>
+            <button type="button" aria-label="Close" onClick={close} style={{ padding:"6px 12px", borderRadius:999, border:"1px solid #475569", background:"transparent", color:"#cbd5e1", fontSize:13, cursor:"pointer", flexShrink:0 }}>✕</button>
+          </div>
+          <div style={{ background:"linear-gradient(120deg, rgba(243,201,105,0.16), rgba(232,135,58,0.12))", border:"1px solid rgba(243,201,105,0.45)", borderRadius:14, padding:"12px 14px", color:"#ffe7b0", fontSize:14.5, fontWeight:700, lineHeight:1.5 }}>
+            🧥 Top 3 coders win a DevOrbit hoodie + gifts 🎁
+          </div>
+          <div style={{ display:"grid", gridTemplateColumns:isPhone ? "1fr 1fr" : "repeat(3, 1fr)", gap:10 }}>
+            <div style={statBox}><div style={statLabel}>⏳ Time left</div><div style={{ fontSize:17, fontWeight:800, color:"#ffd089" }}>{timeLeft || "--"}</div></div>
+            <div style={statBox}><div style={statLabel}>✅ Your progress</div><div style={{ fontSize:17, fontWeight:800 }}>{solvedCount} / {total} solved</div></div>
+            <div style={statBox}><div style={statLabel}>🏅 Your rank</div><div style={{ fontSize:17, fontWeight:800 }}>{challenge.me?.rank ? `#${challenge.me.rank}` : "Not ranked yet"}</div></div>
+          </div>
+          <div style={{ height:8, borderRadius:999, background:"#22263a", overflow:"hidden" }}>
+            <div style={{ width:`${total ? Math.round((solvedCount / total) * 100) : 0}%`, height:"100%", background:"linear-gradient(90deg, #f3c969, #e8873a)", borderRadius:999 }} />
+          </div>
+          <div style={{ color:"#c9cbe2", fontSize:13.5, lineHeight:1.6 }}>
+            {solvedCount ? `Great start! ${total - solvedCount} problem${total - solvedCount === 1 ? "" : "s"} left. Solve them all to climb the board.` : `${total} problem${total === 1 ? "" : "s"} are waiting for you. Every accepted answer puts points on the board.`}
+          </div>
+          <div style={{ display:"flex", gap:12, justifyContent:"flex-end", flexWrap:"wrap" }}>
+            <button type="button" onClick={() => { setChallengePopupDismissed(true); openChallenge(); }} style={{ padding:"12px 18px", borderRadius:12, border:"1px solid #475569", background:"transparent", color:"#cbd5e1", fontWeight:700, fontSize:13.5, cursor:"pointer" }}>View standings</button>
+            <button type="button" onClick={close} style={{ padding:"12px 18px", borderRadius:12, border:"1px solid #475569", background:"transparent", color:"#cbd5e1", fontWeight:700, fontSize:13.5, cursor:"pointer" }}>Maybe later</button>
+            <button type="button" onClick={start} style={{ padding:"12px 24px", borderRadius:12, border:"none", background:"linear-gradient(135deg, #f3c969, #e8873a)", color:"#1a1205", fontWeight:800, fontSize:15, cursor:"pointer", boxShadow:"0 12px 30px rgba(232,135,58,0.35)" }}>
+              {solvedCount ? "Continue challenge →" : "🚀 Start challenge →"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   function renderLiveTestPopupModal() {
+    if (!showLiveTestPopup || !activeContestAssignment || contestEntered || hasUsedContestAttempt || liveTestPopupDismissedId === activeContestAssignment?.id) {
+      // No live-test announcement on screen: the monthly challenge pop-up may show instead.
+      return renderChallengePopupModal();
+    }
     if (
       !showLiveTestPopup ||
       !activeContestAssignment ||
