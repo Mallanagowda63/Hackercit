@@ -479,6 +479,109 @@ exports.schedule = async (req, res) => {
   }
 };
 
+// PUT /api/tests/:id — edit a test. Title, level and duration can always change. Draft and
+// scheduled tests can also change their start/end time and questions; a live test can change its
+// end time (to extend or shorten it) but not its start or questions.
+exports.update = async (req, res) => {
+  try {
+    await refreshAssignmentStatuses({ force: true });
+    const { id } = req.params;
+    const assignment = await prisma.testAssignment.findUnique({ where: { id } });
+    if (!assignment || !canAccessCollege(req.user, assignment.collegeId)) return res.status(404).json({ error: 'assignment not found' });
+    const body = req.body || {};
+    const status = assignment.status || 'DRAFT';
+    const editable = status === 'DRAFT' || status === 'SCHEDULED';
+    const data = {};
+
+    if (body.title !== undefined) {
+      const title = String(body.title || '').trim().slice(0, 200);
+      if (!title) return res.status(400).json({ error: 'Enter a test title.' });
+      data.title = title;
+    }
+    if (body.difficulty !== undefined && body.difficulty !== null && body.difficulty !== '') {
+      data.difficulty = normalizeDifficulty(body.difficulty);
+    }
+    let durationMinutes = assignment.durationMinutes;
+    if (body.durationMinutes !== undefined) {
+      durationMinutes = Math.round(Number(body.durationMinutes));
+      if (!Number.isFinite(durationMinutes) || durationMinutes < 1 || durationMinutes > 1440) {
+        return res.status(400).json({ error: 'Duration must be between 1 and 1440 minutes.' });
+      }
+      data.durationMinutes = durationMinutes;
+    }
+
+    if (Array.isArray(body.problemIds)) {
+      const problemIds = [...new Set(body.problemIds.map((value) => String(value || '').trim()).filter(Boolean))];
+      const same = problemIds.length === (assignment.problemIds || []).length && problemIds.every((value, i) => value === String(assignment.problemIds[i]));
+      if (!same) {
+        if (!editable) return res.status(400).json({ error: 'Questions cannot change once the test is live or has ended.' });
+        if (!problemIds.length) return res.status(400).json({ error: 'Keep at least one question in the test.' });
+        const found = await prisma.problem.findMany({ where: { id: { in: problemIds } }, select: { id: true } });
+        if (found.length !== problemIds.length) return res.status(400).json({ error: 'One or more selected questions no longer exist.' });
+        data.problemIds = problemIds;
+      }
+    }
+
+    const hasStart = body.startsAt !== undefined && body.startsAt !== null && body.startsAt !== '';
+    const hasEnd = body.endsAt !== undefined && body.endsAt !== null && body.endsAt !== '';
+    let startedNow = false;
+    if (body.unschedule === true && status === 'SCHEDULED') {
+      Object.assign(data, { status: 'DRAFT', startsAt: null, endsAt: null });
+    } else if (hasStart) {
+      if (!editable) return res.status(400).json({ error: status === 'LIVE' ? 'This test has already started, so its start time cannot change. You can change the end time.' : 'This test has ended. Use Start now to run it again.' });
+      let startsAt = new Date(body.startsAt);
+      if (Number.isNaN(startsAt.getTime())) return res.status(400).json({ error: 'Enter a valid start date and time.' });
+      startedNow = startsAt.getTime() <= Date.now();
+      if (startedNow) startsAt = new Date();
+      let endsAt = new Date(startsAt.getTime() + durationMinutes * 60000);
+      if (hasEnd) {
+        endsAt = new Date(body.endsAt);
+        if (Number.isNaN(endsAt.getTime())) return res.status(400).json({ error: 'Enter a valid end date and time.' });
+        if (endsAt.getTime() <= startsAt.getTime()) return res.status(400).json({ error: 'The end time must be after the start time.' });
+      }
+      if (endsAt.getTime() <= Date.now()) return res.status(400).json({ error: 'The end time must be in the future.' });
+      Object.assign(data, { startsAt, endsAt, status: startedNow ? 'LIVE' : 'SCHEDULED' });
+    } else if (hasEnd || (data.durationMinutes && status !== 'DRAFT' && status !== 'ENDED')) {
+      if (status === 'ENDED') return res.status(400).json({ error: 'This test has ended. Use Start now to run it again.' });
+      if (!assignment.startsAt) return res.status(400).json({ error: 'Set a start date and time first.' });
+      const startsAt = new Date(assignment.startsAt);
+      let endsAt;
+      if (hasEnd) {
+        endsAt = new Date(body.endsAt);
+        if (Number.isNaN(endsAt.getTime())) return res.status(400).json({ error: 'Enter a valid end date and time.' });
+      } else {
+        // Only the duration changed: a window that was exactly "start + duration" moves with it.
+        const oldEnd = assignment.endsAt ? new Date(assignment.endsAt).getTime() : null;
+        const tiedToDuration = !oldEnd || Math.abs(oldEnd - (startsAt.getTime() + assignment.durationMinutes * 60000)) < 60000;
+        endsAt = tiedToDuration ? new Date(startsAt.getTime() + durationMinutes * 60000) : new Date(oldEnd);
+      }
+      if (endsAt.getTime() <= startsAt.getTime()) return res.status(400).json({ error: 'The end time must be after the start time.' });
+      if (endsAt.getTime() <= Date.now()) return res.status(400).json({ error: 'The end time must be in the future. To finish the test now, use Stop test.' });
+      data.endsAt = endsAt;
+    }
+
+    if (!Object.keys(data).length) {
+      const [unchanged] = await loadAssignmentsWithProblems({ id });
+      return res.json({ assignment: unchanged, changed: false });
+    }
+    const updated = await prisma.testAssignment.update({ where: { id }, data });
+    let notifiedStudents = 0;
+    if (startedNow) {
+      notifiedStudents = await notifyStudents({
+        type: 'TEST_STARTED',
+        title: `Test started: ${updated.title}`,
+        message: `Your assigned coding test "${updated.title}" is now live.`,
+        assignmentId: updated.id,
+      });
+    }
+    const [fullAssignment] = await loadAssignmentsWithProblems({ id });
+    return res.json({ assignment: fullAssignment, changed: true, startedNow, notifiedStudents });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: 'server error' });
+  }
+};
+
 exports.unschedule = async (req, res) => {
   try {
     await refreshAssignmentStatuses({ force: true });

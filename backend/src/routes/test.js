@@ -18,6 +18,7 @@ router.get('/:id/info', requireAuth, controller.info);
 router.post('/', requireAuth, requireRole('ADMIN'), clearsLiveTests, controller.create);
 router.post('/:id/start', requireAuth, requireRole('ADMIN'), clearsLiveTests, controller.start);
 router.delete('/:id', requireAuth, requireRole('ADMIN'), clearsLiveTests, controller.remove);
+router.put('/:id', requireAuth, requireRole('ADMIN'), clearsLiveTests, controller.update);
 router.post('/:id/schedule', requireAuth, requireRole('ADMIN'), clearsLiveTests, controller.schedule);
 router.post('/:id/unschedule', requireAuth, requireRole('ADMIN'), clearsLiveTests, controller.unschedule);
 router.post('/:id/stop', requireAuth, requireRole('ADMIN'), clearsLiveTests, controller.stop);

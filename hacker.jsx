@@ -2102,6 +2102,179 @@ const WEB_CHECK_HELP = [
   ["expect(condition, message)", "fails the check with this message (shown to the student)"],
 ];
 
+// Admin: edit a test after it was created (title, level, duration, start/end, questions).
+function toLocalDateInput(value) {
+  const d = value ? new Date(value) : null;
+  if (!d || Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function toLocalTimeInput(value) {
+  const d = value ? new Date(value) : null;
+  if (!d || Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+const QUESTION_TYPE_BADGES = { theory: ["MCQ", "#8b5cf6"], web: ["WEB PROJECT", "#0d9488"], sql: ["SQL", "#b45309"], excel: ["EXCEL", "#15803d"], dashboard: ["DASHBOARD", "#c2410c"] };
+
+function EditTestModal({ test, problemBank = [], api, onClose, onSaved, isPhone }) {
+  const status = test?.status || "DRAFT";
+  const datesEditable = status === "DRAFT" || status === "SCHEDULED";
+  const endEditable = datesEditable || status === "LIVE";
+  const [form, setForm] = useState(() => ({
+    title: test?.title || "",
+    level: ["Easy", "Medium", "Hard"].includes(test?.level) ? test.level : "Medium",
+    duration: String(test?.durationMinutes || test?.duration || 60),
+    startDate: toLocalDateInput(test?.startsAt), startTime: toLocalTimeInput(test?.startsAt),
+    endDate: toLocalDateInput(test?.endsAt), endTime: toLocalTimeInput(test?.endsAt),
+    problemIds: (test?.problemDbIds || test?.questions || []).map(String),
+  }));
+  const [search, setSearch] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const set = (changes) => setForm((prev) => ({ ...prev, ...changes }));
+  const typeOf = (p) => p.type || (Array.isArray(p.options) && p.options.length ? "theory" : "coding");
+  const byId = new Map(problemBank.map((p) => [String(p.dbId || p.id), p]));
+  const toggle = (id) => set({ problemIds: form.problemIds.includes(id) ? form.problemIds.filter((x) => x !== id) : [...form.problemIds, id] });
+  const matches = problemBank.filter((p) => !search.trim() || String(p.title || "").toLowerCase().includes(search.trim().toLowerCase()));
+
+  const save = async () => {
+    setError("");
+    const duration = Math.round(Number(form.duration));
+    if (!form.title.trim()) { setError("Enter a test title."); return; }
+    if (!Number.isFinite(duration) || duration < 1 || duration > 1440) { setError("Duration must be between 1 and 1440 minutes."); return; }
+    const body = { title: form.title.trim(), difficulty: form.level, durationMinutes: duration };
+    if (datesEditable) {
+      if (!form.problemIds.length) { setError("Keep at least one question in the test."); return; }
+      body.problemIds = form.problemIds;
+      const startChanged = form.startDate !== toLocalDateInput(test.startsAt) || form.startTime !== toLocalTimeInput(test.startsAt);
+      const endChanged = form.endDate !== toLocalDateInput(test.endsAt) || form.endTime !== toLocalTimeInput(test.endsAt);
+      if (form.startDate || form.startTime) {
+        if (startChanged || endChanged) {
+          const win = resolveScheduleWindow(form.startDate, form.startTime, form.endDate, form.endTime);
+          if (win.error) { setError(win.error); return; }
+          if (win.startsNow && !window.confirm("The start time is now or already past, so the test will go LIVE right away. Continue?")) return;
+          body.startsAt = win.startsAt.toISOString();
+          if (win.endsAt) body.endsAt = win.endsAt.toISOString();
+        }
+      } else if (status === "SCHEDULED") {
+        body.unschedule = true; // dates cleared: back to a draft
+      }
+    } else if (status === "LIVE") {
+      const endChanged = form.endDate !== toLocalDateInput(test.endsAt) || form.endTime !== toLocalTimeInput(test.endsAt);
+      if (endChanged) {
+        const endsAt = buildScheduledStart(form.endDate, form.endTime);
+        if (!endsAt) { setError("Pick an end date and time."); return; }
+        if (endsAt.getTime() <= Date.now()) { setError("The end time must be in the future. To finish the test now, use Stop test."); return; }
+        body.endsAt = endsAt.toISOString();
+      }
+    }
+    setBusy(true);
+    try {
+      const data = await api(`/api/tests/${test.id}`, { method: "PUT", body: JSON.stringify(body) });
+      onSaved(data);
+    } catch (err) {
+      setError(err.message || "Could not save the test.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const label = { display: "block", fontSize: 12.5, fontWeight: 600, color: "#475569", marginBottom: 5 };
+  const input = { width: "100%", boxSizing: "border-box", border: "1px solid #cbd5e1", borderRadius: 8, padding: "9px 11px", fontSize: 14, fontFamily: "inherit", color: "#0f172a", background: "#fff" };
+  const disabledInput = { ...input, background: "#f1f5f9", color: "#64748b" };
+  const grid2 = { display: "grid", gridTemplateColumns: isPhone ? "1fr" : "1fr 1fr", gap: 12 };
+  const note = (text) => <div style={{ fontSize: 12, color: "#64748b", marginTop: 6 }}>{text}</div>;
+
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Edit test" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}
+      style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+      <div style={{ background: "#fff", borderRadius: 14, width: "100%", maxWidth: 640, maxHeight: "92vh", display: "flex", flexDirection: "column", boxShadow: "0 24px 60px rgba(15,23,42,0.3)" }}>
+        <div style={{ padding: "18px 22px", borderBottom: "1px solid #e2e8f0", display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ fontSize: 18, fontWeight: 700, color: "#0f172a", flex: 1 }}>Edit test</div>
+          <span style={{ fontSize: 12, fontWeight: 700, padding: "3px 9px", borderRadius: 999, background: status === "LIVE" ? "#dcfce7" : "#f1f5f9", color: status === "LIVE" ? "#15803d" : "#475569" }}>{status === "LIVE" ? "Live" : status === "SCHEDULED" ? "Scheduled" : status === "ENDED" ? "Ended" : "Draft"}</span>
+          <button type="button" onClick={onClose} disabled={busy} aria-label="Close" style={{ border: "none", background: "transparent", fontSize: 20, cursor: "pointer", color: "#64748b" }}>×</button>
+        </div>
+        <div style={{ padding: "18px 22px", overflowY: "auto", display: "grid", gap: 16 }}>
+          <div>
+            <label style={label}>Test title</label>
+            <input value={form.title} onChange={(e) => set({ title: e.target.value })} style={input} aria-label="Test title" />
+          </div>
+          <div style={grid2}>
+            <div>
+              <label style={label}>Level</label>
+              <select value={form.level} onChange={(e) => set({ level: e.target.value })} style={input} aria-label="Level">
+                <option>Easy</option><option>Medium</option><option>Hard</option>
+              </select>
+            </div>
+            <div>
+              <label style={label}>Duration (minutes)</label>
+              <input type="number" min="1" max="1440" value={form.duration} onChange={(e) => set({ duration: e.target.value })} style={input} aria-label="Duration (minutes)" />
+              {status === "LIVE" && note("Students already in the test get the new time limit too (their on-screen timer updates when their page reloads).")}
+            </div>
+          </div>
+          <div style={grid2}>
+            <div>
+              <label style={label}>Start date</label>
+              <input type="date" value={form.startDate} disabled={!datesEditable} onChange={(e) => set({ startDate: e.target.value })} style={datesEditable ? input : disabledInput} aria-label="Start date" />
+            </div>
+            <div>
+              <label style={label}>Start time</label>
+              <input type="time" value={form.startTime} disabled={!datesEditable} onChange={(e) => set({ startTime: e.target.value })} style={datesEditable ? input : disabledInput} aria-label="Start time" />
+            </div>
+            <div>
+              <label style={label}>End date</label>
+              <input type="date" value={form.endDate} disabled={!endEditable} onChange={(e) => set({ endDate: e.target.value })} style={endEditable ? input : disabledInput} aria-label="End date" />
+            </div>
+            <div>
+              <label style={label}>End time</label>
+              <input type="time" value={form.endTime} disabled={!endEditable} onChange={(e) => set({ endTime: e.target.value })} style={endEditable ? input : disabledInput} aria-label="End time" />
+            </div>
+          </div>
+          {status === "LIVE" && note("The test has started, so only the end time can change (extend or shorten it).")}
+          {status === "ENDED" && note("This test has ended. Dates and questions cannot change; use Start now to run it again.")}
+          {datesEditable && note(status === "SCHEDULED" ? "Clear the start date and time to turn it back into a draft." : "Leave the dates empty to keep it as a draft, or set them to schedule it.")}
+
+          <div>
+            <label style={label}>Questions ({form.problemIds.length} selected)</label>
+            {!datesEditable ? (
+              <div style={{ display: "grid", gap: 6 }}>
+                {form.problemIds.map((id, i) => <div key={id} style={{ fontSize: 13.5, color: "#334155" }}>{i + 1}. {byId.get(id)?.title || "Question"}</div>)}
+                {note("Questions cannot change once the test is live or has ended.")}
+              </div>
+            ) : (
+              <>
+                <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search questions…" style={{ ...input, marginBottom: 8 }} aria-label="Search questions" />
+                <div style={{ border: "1px solid #e2e8f0", borderRadius: 10, maxHeight: 240, overflowY: "auto" }}>
+                  {matches.map((p) => {
+                    const id = String(p.dbId || p.id);
+                    const [badge, color] = QUESTION_TYPE_BADGES[typeOf(p)] || ["CODING", "#2563eb"];
+                    const position = form.problemIds.indexOf(id);
+                    return (
+                      <label key={id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "8px 12px", borderBottom: "1px solid #f1f5f9", cursor: "pointer", fontSize: 13.5, color: "#0f172a" }}>
+                        <input type="checkbox" checked={position !== -1} onChange={() => toggle(id)} />
+                        <span style={{ fontSize: 10, fontWeight: 800, padding: "1px 6px", borderRadius: 999, color, background: `${color}1f`, border: `1px solid ${color}55`, flexShrink: 0 }}>{badge}</span>
+                        <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.title}</span>
+                        {position !== -1 && <span style={{ fontSize: 12, color: "#64748b" }}>#{position + 1}</span>}
+                      </label>
+                    );
+                  })}
+                  {!matches.length && <div style={{ padding: 14, fontSize: 13, color: "#64748b" }}>No questions match.</div>}
+                </div>
+              </>
+            )}
+          </div>
+          {error && <div role="alert" style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: 8, padding: "9px 12px", fontSize: 13.5 }}>{error}</div>}
+        </div>
+        <div style={{ padding: "14px 22px", borderTop: "1px solid #e2e8f0", display: "flex", gap: 10, justifyContent: "flex-end" }}>
+          <button type="button" onClick={onClose} disabled={busy} style={{ border: "1px solid #cbd5e1", background: "#fff", color: "#334155", borderRadius: 8, padding: "9px 16px", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>Cancel</button>
+          <button type="button" onClick={save} disabled={busy} style={{ border: "none", background: "#4f46e5", color: "#fff", borderRadius: 8, padding: "9px 18px", fontSize: 14, fontWeight: 700, cursor: busy ? "wait" : "pointer", opacity: busy ? 0.7 : 1 }}>{busy ? "Saving…" : "Save changes"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function WebQuestionModal({ open, problem, onClose, onSaved, api, isPhone }) {
   const presets = webPresets();
   const blank = () => {
@@ -6161,6 +6334,7 @@ function CodingPlatform() {
   const [dataQuestionEditor, setDataQuestionEditor] = useState(null);
   // Create New Test: which kind of test is being built (filters the question list).
   const [testTypeFilter, setTestTypeFilter] = useState("all");
+  const [editingTest, setEditingTest] = useState(null);
   const [dataAnswerView, setDataAnswerView]   = useState(null);
   const [activeTab, setActiveTab]             = useState("description");
   const [consoleTab, setConsoleTab]           = useState("testcase");
@@ -16198,6 +16372,24 @@ function CodingPlatform() {
           {renderMcqModal()}
           {renderQuestionUploadSuccessModal()}
           {renderDeleteQuestionModal()}
+          {editingTest && (
+            <EditTestModal
+              key={editingTest.id}
+              test={editingTest}
+              problemBank={problemBank}
+              api={performApiRequest}
+              isPhone={isPhone}
+              onClose={() => setEditingTest(null)}
+              onSaved={async (data) => {
+                setEditingTest(null);
+                const updated = mapAssignmentRecord(data.assignment);
+                setAdminCurrentTest(updated);
+                setPortalError("");
+                setPortalMessage(data.startedNow ? `"${updated.title}" saved and is LIVE now.` : data.changed === false ? "Nothing changed." : `Saved the changes to "${updated.title}".`);
+                try { await loadAdminPortalData(updated.id); } catch {}
+              }}
+            />
+          )}
           <WebQuestionModal
             open={Boolean(webQuestionEditor)}
             problem={webQuestionEditor?.problem || null}
@@ -16354,6 +16546,14 @@ function CodingPlatform() {
                         }}
                       >
                         {adminStoppingTest ? "Stopping..." : "Stop test"}
+                      </button>
+                      <button
+                        onClick={() => setEditingTest(adminCurrentTest)}
+                        disabled={!adminCurrentTest.id}
+                        title="Change the title, level, duration, date and time, or questions"
+                        style={{ ...S.adminButton("default"), opacity: adminCurrentTest.id ? 1 : 0.55, cursor: adminCurrentTest.id ? "pointer" : "not-allowed" }}
+                      >
+                        ✏️ Edit test
                       </button>
                       {!isPhone && <span style={{ width:1, height:28, background:ADMIN_THEME.border, margin:"0 4px" }} />}
                       <button
