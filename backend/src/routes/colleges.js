@@ -8,6 +8,7 @@ const superAdmin = [requireAuth, requireRole('ADMIN'), controller.requireSuperAd
 router.get('/', controller.publicList);
 // Invite links: public preview, and the signed-in student joining.
 router.get('/join/:code', controller.invitePreview);
+router.get('/:id/logo', controller.logo);
 router.post('/join', requireAuth, controller.joinWithCode);
 router.get('/manage', ...superAdmin, controller.manageList);
 router.get('/mine', requireAuth, requireRole('ADMIN'), controller.mine);

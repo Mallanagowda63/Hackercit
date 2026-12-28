@@ -132,6 +132,89 @@ function ScholarLogicBadge({ height = 34, onClick }) {
   );
 }
 
+// ── College branding ─────────────────────────────────────────────────────────
+// Students and admins of a partner college see that college's logo and name in the header
+// instead of ScholarLogic.
+function collegeLogoUrl(college) {
+  return college?.id && college.logoVersion ? buildBackendApiUrl(`/api/colleges/${college.id}/logo?v=${college.logoVersion}`) : "";
+}
+
+// Shrinks an uploaded logo to at most 360 px and returns it as a PNG (or WebP) data URL.
+function shrinkLogoImage(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !/^image\/(png|jpeg|webp)$/.test(file.type)) { reject(new Error("Choose a PNG, JPG or WebP image.")); return; }
+    if (file.size > 8 * 1024 * 1024) { reject(new Error("That image is too big. Choose one under 8 MB.")); return; }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read that image."));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Could not read that image."));
+      img.onload = () => {
+        const scale = Math.min(1, 360 / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        let url = canvas.toDataURL("image/png");
+        if (url.length > 390 * 1024) url = canvas.toDataURL("image/webp", 0.9);
+        if (url.length > 390 * 1024) url = canvas.toDataURL("image/jpeg", 0.85);
+        if (url.length > 390 * 1024) { reject(new Error("That logo is too detailed. Try a smaller image.")); return; }
+        resolve(url);
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+// The college logo (on a white badge so any logo stays readable) and its name.
+function CollegeBrand({ college, color = "#f2f2f2", fontSize = 16, logoHeight = 28, showName = true, maxNameWidth = 260 }) {
+  const [broken, setBroken] = useState(false);
+  const url = broken ? "" : collegeLogoUrl(college);
+  return (
+    <span data-college-brand style={{ display:"inline-flex", alignItems:"center", gap:10, minWidth:0 }}>
+      {url && (
+        <span style={{ display:"inline-flex", alignItems:"center", background:"#ffffff", borderRadius:7, padding:"2px 6px", flexShrink:0, boxShadow:"0 1px 3px rgba(0,0,0,0.25)" }}>
+          <img src={url} alt={`${college.name} logo`} onError={() => setBroken(true)} style={{ height:logoHeight, width:"auto", maxWidth:140, display:"block", objectFit:"contain" }} />
+        </span>
+      )}
+      {(showName || !url) && (
+        <span style={{ color, fontSize, fontWeight:700, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis", maxWidth:maxNameWidth }}>{college.name}</span>
+      )}
+    </span>
+  );
+}
+
+// Logo picker in the college form: preview, upload, remove.
+function CollegeLogoField({ value, onChange, S }) {
+  const [error, setError] = useState("");
+  const inputRef = useRef(null);
+  const preview = value.logo ? value.logo : value.logo === null ? "" : collegeLogoUrl(value);
+  return (
+    <div>
+      <span style={S.adminFieldLabel}>College logo (shown to its students instead of ScholarLogic)</span>
+      <div style={{ display:"flex", alignItems:"center", gap:12, flexWrap:"wrap" }}>
+        <div style={{ width:150, height:64, borderRadius:8, border:"1px dashed #c7cbd6", background:"#ffffff", display:"flex", alignItems:"center", justifyContent:"center", overflow:"hidden" }}>
+          {preview
+            ? <img data-logo-preview src={preview} alt="College logo preview" style={{ maxWidth:"100%", maxHeight:"100%", objectFit:"contain" }} />
+            : <span style={{ fontSize:12, color:"#8a8fa3" }}>No logo</span>}
+        </div>
+        <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" aria-label="Upload college logo" style={{ display:"none" }}
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (!file) return;
+            try { onChange({ ...value, logo: await shrinkLogoImage(file) }); setError(""); }
+            catch (err) { setError(err.message); }
+          }} />
+        <button type="button" onClick={() => inputRef.current?.click()} style={S.adminButton("default")}>{preview ? "Change logo" : "Upload logo"}</button>
+        {preview && <button type="button" onClick={() => onChange({ ...value, logo: null })} style={S.adminButton("default")}>Remove logo</button>}
+      </div>
+      <div style={{ fontSize:12, color:error ? "#b42318" : "#6b7085", marginTop:6 }}>{error || "PNG, JPG or WebP. A logo with a white or clear background looks best."}</div>
+    </div>
+  );
+}
+
 function DevOrbitLogo({ onClick, lightSurface = false, showPartner = true, showBrand = false }) {
   if (!showBrand && !showPartner) return null;
 
@@ -4681,6 +4764,7 @@ function CollegeDetailsForm({ value, onChange, S, isPhone }) {
   );
   return (
     <div style={{ display: "grid", gap: 10 }}>
+      <CollegeLogoField value={value} onChange={onChange} S={S} />
       <div style={{ display: "grid", gridTemplateColumns: isPhone ? "1fr" : "2fr 1fr 1fr", gap: 10 }}>
         {field("name", "College name *", { maxLength: 120, placeholder: "e.g. ABC Institute of Technology" })}
         {field("code", "Short code", { maxLength: 20, placeholder: "e.g. ABCIT" })}
@@ -4987,6 +5071,7 @@ function CollegesPanel({ api, S, T, isPhone, onCollegesChanged, onViewCollege })
             <div style={{ display: "flex", alignItems: "flex-start", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
               <div style={{ minWidth: 0, flex: "1 1 260px" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  {collegeLogoUrl(college) && <img src={collegeLogoUrl(college)} alt="" style={{ height: 28, width: "auto", maxWidth: 110, objectFit: "contain", borderRadius: 4 }} />}
                   <span style={{ fontSize: 18, fontWeight: 600, color: T.text }}>{college.name}</span>
                   {college.code && <span style={{ fontSize: 12, fontWeight: 600, padding: "1px 7px", borderRadius: 4, border: `1px solid ${T.border}`, color: T.textSecondary }}>{college.code}</span>}
                   {college.liveTests > 0 && <span style={{ fontSize: 12, fontWeight: 600, padding: "1px 7px", borderRadius: 999, background: "rgba(21,128,61,0.1)", color: T.success }}>Test live now</span>}
@@ -5182,7 +5267,7 @@ function MyCollegeCard({ api, S, T, isPhone, compact = false }) {
                 </div>
               ))}
             </div>
-            <div style={{ color: T.textSecondary, fontSize: 12.5, marginTop: 10 }}>To add or remove an admin, or change these details, contact the ScholarLogic team.</div>
+            <div style={{ color: T.textSecondary, fontSize: 12.5, marginTop: 10 }}>To add or remove an admin, or change these details, contact the main admin.</div>
             <button
               disabled={downloading}
               onClick={async () => {
@@ -5433,7 +5518,7 @@ function AddStudentsPanel({ api, college: collegeProp, S, T, isPhone, isCollegeA
                     `${result.joinedNow} joined now.`,
                     result.alreadyIn ? `${result.alreadyIn} were already in.` : "",
                     result.waitingToSignUp ? `${result.waitingToSignUp} will join when they sign up.` : "",
-                    result.inOtherCollege ? `${result.inOtherCollege} belong to another college (ask the ScholarLogic team).` : "",
+                    result.inOtherCollege ? `${result.inOtherCollege} belong to another college (ask the main admin).` : "",
                     result.invalid ? `${result.invalid} rows had no valid email or USN.` : "",
                   ].filter(Boolean).join(" "));
                   loadRoster();
@@ -6127,6 +6212,15 @@ function CodingPlatform() {
   const [authUsn, setAuthUsn]                 = useState("");
   const [authDepartment, setAuthDepartment]   = useState("");
   const [collegeOptions, setCollegeOptions]   = useState([]);
+  // A partner college's students and admins see their college's logo and name instead of ScholarLogic.
+  const brandCollege = currentUser?.collegeId && !currentUser?.superAdmin
+    ? collegeOptions.find((college) => college.id === currentUser.collegeId) || null
+    : null;
+  useEffect(() => {
+    const original = "DevOrbit";
+    document.title = brandCollege ? brandCollege.name : original;
+    return () => { document.title = original; };
+  }, [brandCollege?.name]);
   // The college the main admin is looking at ("all" = every college). Sent as X-College-Id.
   const [adminCollegeId]                      = useState(loadAdminCollegeChoice);
   const [authPhone, setAuthPhone]             = useState("");
@@ -11151,7 +11245,7 @@ function CodingPlatform() {
         <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
         <style>{"@keyframes challengePulse{0%,100%{opacity:1}50%{opacity:0.35}}"}</style>
         <div style={{ padding:`0 ${contained ? pageGutter : isPhone ? 12 : 20}px`, display:"flex", alignItems:"center", gap:isPhone ? 16 : 22, maxWidth:contained ? 1240 : "none", margin:"0 auto", boxSizing:"border-box" }}>
-          <button onClick={() => setView("home")} style={{ background:"none", border:"none", padding:"14px 0", cursor:"pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:16, fontWeight:700, flexShrink:0 }}>ScholarLogic</button>
+          <button onClick={() => setView("home")} style={{ background:"none", border:"none", padding:"14px 0", cursor:"pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:16, fontWeight:700, flexShrink:0, minWidth:0, maxWidth:isPhone ? 150 : 320 }}>{brandCollege ? <CollegeBrand college={brandCollege} showName={!isPhone || !collegeLogoUrl(brandCollege)} maxNameWidth={isPhone ? 120 : 220} /> : "ScholarLogic"}</button>
           <div style={{ display:"flex", gap:isPhone ? 16 : 22, overflowX:"auto", flex:"1 1 auto", minWidth:0, scrollbarWidth:"none", marginLeft:isPhone ? 0 : 8 }}>
             {link("list", "Problems", () => setView("list"))}
             {link("contest", "Contest", openContest)}
@@ -11177,7 +11271,7 @@ function CodingPlatform() {
                 {active !== "playground" && <span>{solvedTotal} solved</span>}
               </span>
             )}
-            {!isPhone && currentUser.collegeId && collegeOptions.some((college) => college.id === currentUser.collegeId) && (
+            {!isPhone && !brandCollege && currentUser.collegeId && collegeOptions.some((college) => college.id === currentUser.collegeId) && (
               <span title="Your college" style={{ fontSize:12.5, color:"#c9c9c9", border:"1px solid #2a2a2a", borderRadius:6, padding:"5px 9px", whiteSpace:"nowrap", maxWidth:220, overflow:"hidden", textOverflow:"ellipsis" }}>
                 {collegeOptions.find((college) => college.id === currentUser.collegeId)?.name}
               </span>
@@ -12424,7 +12518,7 @@ function CodingPlatform() {
           <div style={S.adminCard}>
             <div style={S.adminSectionTitle}>Monthly Coding Challenge</div>
             <div style={{ color:ADMIN_THEME.textSecondary, fontSize:14, lineHeight:1.6 }}>
-              The monthly challenge is shared by every college and set up by the ScholarLogic team. Your students take part from their dashboard.
+              The monthly challenge is shared by every college and set up by the main admin. Your students take part from their dashboard.
               You can still email your students below.
             </div>
           </div>
@@ -16448,7 +16542,7 @@ function CodingPlatform() {
         <header style={{ background:"#FFFFFF", borderBottom:`1px solid ${ADMIN_THEME.border}`, position:"sticky", top:0, zIndex:100 }}>
           <div style={{ maxWidth:1240, margin:"0 auto", padding:`0 ${pageGutter}px`, boxSizing:"border-box" }}>
             <div style={{ display:"flex", alignItems:"center", gap:10, padding:isPhone ? "12px 0 4px" : "14px 0 2px" }}>
-              <button onClick={()=>setView("home")} style={{ background:"none", border:"none", padding:0, cursor:"pointer", fontFamily:"inherit", fontSize:16, fontWeight:700, color:ADMIN_THEME.text }}>ScholarLogic</button>
+              <button onClick={()=>setView("home")} style={{ background:"none", border:"none", padding:0, cursor:"pointer", fontFamily:"inherit", fontSize:16, fontWeight:700, color:ADMIN_THEME.text }}>{brandCollege ? <CollegeBrand college={brandCollege} color={ADMIN_THEME.text} /> : "ScholarLogic"}</button>
               {currentUser.superAdmin && (
                 <span style={{ fontSize:12, fontWeight:600, padding:"2px 8px", borderRadius:999, background:ADMIN_THEME.secondary, color:"#FFFFFF" }}>Main admin</span>
               )}
@@ -16464,7 +16558,7 @@ function CodingPlatform() {
                   {collegeOptions.map((college) => <option key={college.id} value={college.id}>{college.name}</option>)}
                   <option value="all">Everyone (all groups)</option>
                 </select>
-              )) : currentUser.collegeId ? (
+              )) : currentUser.collegeId && !brandCollege ? (
                 <span style={{ fontSize:14, fontWeight:600, color:ADMIN_THEME.text, marginLeft:4 }}>
                   {collegeOptions.find((college) => college.id === currentUser.collegeId)?.name || ""}
                 </span>
@@ -18068,7 +18162,7 @@ function CodingPlatform() {
       `}</style>
       <nav style={{ borderBottom:"1px solid #222" }}>
         <div style={{ padding:`0 ${isPhone ? 14 : 24}px`, display:"flex", alignItems:"center", justifyContent:"space-between", gap:16 }}>
-          <button onClick={onLeave} style={{ background:"none", border:"none", padding:"15px 0", cursor:"pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:16, fontWeight:700 }}>ScholarLogic</button>
+          <button onClick={onLeave} style={{ background:"none", border:"none", padding:"15px 0", cursor:"pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:16, fontWeight:700 }}>{brandCollege ? <CollegeBrand college={brandCollege} /> : "ScholarLogic"}</button>
           <button onClick={onLeave} className="dv-join-link" style={{ background:"none", border:"none", cursor:"pointer", color:"#8e8e8e", fontFamily:"inherit", fontSize:14 }}>← Dashboard</button>
         </div>
       </nav>
@@ -20175,7 +20269,7 @@ function CodingPlatform() {
       <nav style={{ display:"flex", alignItems:"center", gap:isPhone ? 10 : 14, padding:`0 ${isPhone ? 12 : 16}px`, height:52, borderBottom:"1px solid #262626", background:"#131313", flexShrink:0, position:"sticky", top:0, zIndex:60 }}>
         <button onClick={isExamWorkspace ? undefined : () => setView("list")} disabled={isExamWorkspace}
           style={{ background:"none", border:"none", padding:0, cursor:isExamWorkspace ? "default" : "pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:15, fontWeight:700, flexShrink:0 }}>
-          ScholarLogic
+          {brandCollege ? <CollegeBrand college={brandCollege} fontSize={15} logoHeight={24} showName={!isPhone || !collegeLogoUrl(brandCollege)} maxNameWidth={isPhone ? 110 : 200} /> : "ScholarLogic"}
         </button>
         <span style={{ color:"#444", fontSize:15 }}>/</span>
         {isExamWorkspace ? (

@@ -24,6 +24,23 @@ function readDetails(body = {}) {
   return { details };
 }
 
+// College logo: a small PNG / JPEG / WebP image sent as a data URL (the admin page shrinks it first).
+// Returns undefined (leave unchanged), null (remove) or the cleaned data URL, or { error }.
+const LOGO_MAX_CHARS = 400 * 1024;
+const LOGO_PATTERN = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+function readLogo(body = {}) {
+  if (!Object.prototype.hasOwnProperty.call(body, 'logo')) return undefined;
+  const value = body.logo;
+  if (value === null || value === '') return null;
+  if (typeof value !== 'string' || value.length > LOGO_MAX_CHARS || !LOGO_PATTERN.test(value)) {
+    return { error: 'The logo must be a PNG, JPG or WebP image under 300 KB.' };
+  }
+  return value;
+}
+
+// Changes when the logo changes, so browsers fetch the new one (the logo URL is cached).
+const logoVersion = (college) => (college.logo ? new Date(college.logoUpdatedAt || college.updatedAt || 0).getTime() || 1 : 0);
+
 function presentCollege(college) {
   return {
     id: college.id,
@@ -37,6 +54,7 @@ function presentCollege(college) {
     contactEmail: college.contactEmail || '',
     contactPhone: college.contactPhone || '',
     notes: college.notes || '',
+    logoVersion: logoVersion(college),
     createdAt: college.createdAt || null,
   };
 }
@@ -119,7 +137,23 @@ exports.requireSuperAdmin = (req, res, next) => {
 exports.publicList = async (req, res) => {
   try {
     const colleges = await listColleges();
-    return res.json({ colleges: colleges.map((college) => ({ id: college.id, name: college.name })) });
+    return res.json({ colleges: colleges.map((college) => ({ id: college.id, name: college.name, logoVersion: logoVersion(college) })) });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: 'server error' });
+  }
+};
+
+// GET /api/colleges/:id/logo — the college's logo image (public: students see it in the header).
+exports.logo = async (req, res) => {
+  try {
+    const college = (await listColleges()).find((item) => item.id === String(req.params.id));
+    const match = college?.logo ? /^data:(image\/(?:png|jpeg|webp));base64,(.+)$/.exec(college.logo) : null;
+    if (!match) return res.status(404).json({ error: 'No logo.' });
+    res.set('Content-Type', match[1]);
+    res.set('Cache-Control', 'public, max-age=86400');
+    res.set('X-Content-Type-Options', 'nosniff');
+    return res.send(Buffer.from(match[2], 'base64'));
   } catch (err) {
     console.error(err);
     return res.status(500).json({ error: 'server error' });
@@ -179,8 +213,10 @@ exports.create = async (req, res) => {
     }
     const { details, error } = readDetails(req.body);
     if (error) return res.status(400).json({ error });
+    const logo = readLogo(req.body);
+    if (logo && logo.error) return res.status(400).json({ error: logo.error });
     const now = new Date();
-    const created = await prisma.college.create({ data: { name, ...details, inviteEnabled: true, createdAt: now, updatedAt: now } });
+    const created = await prisma.college.create({ data: { name, ...details, ...(logo ? { logo, logoUpdatedAt: now } : {}), inviteEnabled: true, createdAt: now, updatedAt: now } });
     const college = await withInviteCode(created);
     invalidateColleges();
     return res.status(201).json({ college: presentCollege(college) });
@@ -203,7 +239,11 @@ exports.rename = async (req, res) => {
     }
     const { details, error } = readDetails(req.body);
     if (error) return res.status(400).json({ error });
-    const updated = await prisma.college.update({ where: { id: college.id }, data: { name, ...details, updatedAt: new Date() } });
+    const logo = readLogo(req.body);
+    if (logo && logo.error) return res.status(400).json({ error: logo.error });
+    const now = new Date();
+    const logoChange = logo === undefined ? {} : { logo: logo || '', logoUpdatedAt: now };
+    const updated = await prisma.college.update({ where: { id: college.id }, data: { name, ...details, ...logoChange, updatedAt: now } });
     invalidateColleges();
     return res.json({ college: presentCollege(updated) });
   } catch (err) {
