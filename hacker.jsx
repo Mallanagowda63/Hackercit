@@ -134,7 +134,7 @@ function ScholarLogicBadge({ height = 34, onClick }) {
 
 // ── College branding ─────────────────────────────────────────────────────────
 // Students and admins of a partner college see that college's logo and name in the header
-// instead of ScholarLogic.
+// instead of DevOrbit.
 function collegeLogoUrl(college) {
   return college?.id && college.logoVersion ? buildBackendApiUrl(`/api/colleges/${college.id}/logo?v=${college.logoVersion}`) : "";
 }
@@ -192,7 +192,7 @@ function CollegeLogoField({ value, onChange, S }) {
   const preview = value.logo ? value.logo : value.logo === null ? "" : collegeLogoUrl(value);
   return (
     <div>
-      <span style={S.adminFieldLabel}>College logo (shown to its students instead of ScholarLogic)</span>
+      <span style={S.adminFieldLabel}>College logo (shown to its students instead of DevOrbit)</span>
       <div style={{ display:"flex", alignItems:"center", gap:12, flexWrap:"wrap" }}>
         <div style={{ width:150, height:64, borderRadius:8, border:"1px dashed #c7cbd6", background:"#ffffff", display:"flex", alignItems:"center", justifyContent:"center", overflow:"hidden" }}>
           {preview
@@ -212,6 +212,22 @@ function CollegeLogoField({ value, onChange, S }) {
       </div>
       <div style={{ fontSize:12, color:error ? "#b42318" : "#6b7085", marginTop:6 }}>{error || "PNG, JPG or WebP. A logo with a white or clear background looks best."}</div>
     </div>
+  );
+}
+
+// The DevOrbit orbit mark and name, used in the headers.
+function DevOrbitMark({ light = false, size = 24, fontSize = 16 }) {
+  return (
+    <span data-devorbit-brand style={{ display:"inline-flex", alignItems:"center", gap:8, flexShrink:0 }}>
+      <svg width={size} height={size} viewBox="0 0 30 30" fill="none" aria-hidden="true">
+        <circle cx="15" cy="15" r="13" fill={light ? "#EEF2FF" : "#111827"} />
+        <ellipse cx="15" cy="15" rx="11" ry="5.8" transform="rotate(-18 15 15)" stroke="#7C6AF7" strokeWidth="2" />
+        <ellipse cx="15" cy="15" rx="7.4" ry="11.2" transform="rotate(28 15 15)" stroke="#4FD1C5" strokeWidth="1.6" strokeDasharray="4 4" />
+        <circle cx="15" cy="15" r="4.2" fill="#4FD1C5" />
+        <circle cx="24" cy="10" r="2.3" fill="#FFC01E" />
+      </svg>
+      <span style={{ fontFamily:"'Space Grotesk','IBM Plex Sans',system-ui,sans-serif", fontWeight:800, fontSize, letterSpacing:"-0.3px", color:light ? "#111827" : "#F4F5FF" }}>DevOrbit</span>
+    </span>
   );
 }
 
@@ -6212,7 +6228,7 @@ function CodingPlatform() {
   const [authUsn, setAuthUsn]                 = useState("");
   const [authDepartment, setAuthDepartment]   = useState("");
   const [collegeOptions, setCollegeOptions]   = useState([]);
-  // A partner college's students and admins see their college's logo and name instead of ScholarLogic.
+  // A partner college's students and admins see their college's logo and name instead of DevOrbit.
   const brandCollege = currentUser?.collegeId && !currentUser?.superAdmin
     ? collegeOptions.find((college) => college.id === currentUser.collegeId) || null
     : null;
@@ -11245,7 +11261,7 @@ function CodingPlatform() {
         <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
         <style>{"@keyframes challengePulse{0%,100%{opacity:1}50%{opacity:0.35}}"}</style>
         <div style={{ padding:`0 ${contained ? pageGutter : isPhone ? 12 : 20}px`, display:"flex", alignItems:"center", gap:isPhone ? 16 : 22, maxWidth:contained ? 1240 : "none", margin:"0 auto", boxSizing:"border-box" }}>
-          <button onClick={() => setView("home")} style={{ background:"none", border:"none", padding:"14px 0", cursor:"pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:16, fontWeight:700, flexShrink:0, minWidth:0, maxWidth:isPhone ? 150 : 320 }}>{brandCollege ? <CollegeBrand college={brandCollege} showName={!isPhone || !collegeLogoUrl(brandCollege)} maxNameWidth={isPhone ? 120 : 220} /> : "ScholarLogic"}</button>
+          <button onClick={() => setView("home")} style={{ background:"none", border:"none", padding:"14px 0", cursor:"pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:16, fontWeight:700, flexShrink:0, minWidth:0, maxWidth:isPhone ? 150 : 320 }}>{brandCollege ? <CollegeBrand college={brandCollege} showName={!isPhone || !collegeLogoUrl(brandCollege)} maxNameWidth={isPhone ? 120 : 220} /> : <DevOrbitMark />}</button>
           <div style={{ display:"flex", gap:isPhone ? 16 : 22, overflowX:"auto", flex:"1 1 auto", minWidth:0, scrollbarWidth:"none", marginLeft:isPhone ? 0 : 8 }}>
             {link("list", "Problems", () => setView("list"))}
             {link("contest", "Contest", openContest)}
@@ -13966,7 +13982,7 @@ function CodingPlatform() {
       <div style={{ ...S.app, opacity: shieldActive ? 0 : 1, pointerEvents: shieldActive ? "none" : "auto", transition: "opacity 0.12s ease", userSelect: shieldActive ? "none" : "auto" }}>
         <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Outfit:wght@400;500;600;700&family=Space+Grotesk:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
         <nav style={S.nav}>
-          <DevOrbitLogo />
+          <DevOrbitLogo showBrand showPartner={false} />
           <div style={{ marginLeft:"auto", color:"#676b89", fontSize:12, letterSpacing:"0.1em", textTransform:"uppercase", fontFamily:"'Space Grotesk',sans-serif" }}>
             devOrbit Access Portal
           </div>
@@ -16542,7 +16558,7 @@ function CodingPlatform() {
         <header style={{ background:"#FFFFFF", borderBottom:`1px solid ${ADMIN_THEME.border}`, position:"sticky", top:0, zIndex:100 }}>
           <div style={{ maxWidth:1240, margin:"0 auto", padding:`0 ${pageGutter}px`, boxSizing:"border-box" }}>
             <div style={{ display:"flex", alignItems:"center", gap:10, padding:isPhone ? "12px 0 4px" : "14px 0 2px" }}>
-              <button onClick={()=>setView("home")} style={{ background:"none", border:"none", padding:0, cursor:"pointer", fontFamily:"inherit", fontSize:16, fontWeight:700, color:ADMIN_THEME.text }}>{brandCollege ? <CollegeBrand college={brandCollege} color={ADMIN_THEME.text} /> : "ScholarLogic"}</button>
+              <button onClick={()=>setView("home")} style={{ background:"none", border:"none", padding:0, cursor:"pointer", fontFamily:"inherit", fontSize:16, fontWeight:700, color:ADMIN_THEME.text }}>{brandCollege ? <CollegeBrand college={brandCollege} color={ADMIN_THEME.text} /> : <DevOrbitMark light />}</button>
               {currentUser.superAdmin && (
                 <span style={{ fontSize:12, fontWeight:600, padding:"2px 8px", borderRadius:999, background:ADMIN_THEME.secondary, color:"#FFFFFF" }}>Main admin</span>
               )}
@@ -18162,7 +18178,7 @@ function CodingPlatform() {
       `}</style>
       <nav style={{ borderBottom:"1px solid #222" }}>
         <div style={{ padding:`0 ${isPhone ? 14 : 24}px`, display:"flex", alignItems:"center", justifyContent:"space-between", gap:16 }}>
-          <button onClick={onLeave} style={{ background:"none", border:"none", padding:"15px 0", cursor:"pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:16, fontWeight:700 }}>{brandCollege ? <CollegeBrand college={brandCollege} /> : "ScholarLogic"}</button>
+          <button onClick={onLeave} style={{ background:"none", border:"none", padding:"15px 0", cursor:"pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:16, fontWeight:700 }}>{brandCollege ? <CollegeBrand college={brandCollege} /> : <DevOrbitMark />}</button>
           <button onClick={onLeave} className="dv-join-link" style={{ background:"none", border:"none", cursor:"pointer", color:"#8e8e8e", fontFamily:"inherit", fontSize:14 }}>← Dashboard</button>
         </div>
       </nav>
@@ -20269,7 +20285,7 @@ function CodingPlatform() {
       <nav style={{ display:"flex", alignItems:"center", gap:isPhone ? 10 : 14, padding:`0 ${isPhone ? 12 : 16}px`, height:52, borderBottom:"1px solid #262626", background:"#131313", flexShrink:0, position:"sticky", top:0, zIndex:60 }}>
         <button onClick={isExamWorkspace ? undefined : () => setView("list")} disabled={isExamWorkspace}
           style={{ background:"none", border:"none", padding:0, cursor:isExamWorkspace ? "default" : "pointer", color:"#f2f2f2", fontFamily:"inherit", fontSize:15, fontWeight:700, flexShrink:0 }}>
-          {brandCollege ? <CollegeBrand college={brandCollege} fontSize={15} logoHeight={24} showName={!isPhone || !collegeLogoUrl(brandCollege)} maxNameWidth={isPhone ? 110 : 200} /> : "ScholarLogic"}
+          {brandCollege ? <CollegeBrand college={brandCollege} fontSize={15} logoHeight={24} showName={!isPhone || !collegeLogoUrl(brandCollege)} maxNameWidth={isPhone ? 110 : 200} /> : <DevOrbitMark size={22} fontSize={15} />}
         </button>
         <span style={{ color:"#444", fontSize:15 }}>/</span>
         {isExamWorkspace ? (
